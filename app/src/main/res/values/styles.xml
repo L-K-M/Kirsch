@@ -1,12 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans-serif</item>
-        <item name="android:colorAccent">#FFB84D</item>
-        <item name="android:colorPrimary">#151412</item>
-        <item name="android:colorPrimaryDark">#0E0D0B</item>
-        <item name="android:windowBackground">#0E0D0B</item>
+    <style name="BaseTheme" parent="android:style/Theme.Material.Light.NoActionBar"/>
+    <style name="DialogBase" parent="android:style/Theme.Material.Light.Dialog.Alert"/>
+    <style name="KirschDialog" parent="DialogBase">
+        <item name="android:windowBackground">@drawable/dialog</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:buttonBarButtonStyle">@style/DialogButton</item>
+    </style>
+    <style name="DialogButton" parent="android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textColor">@color/accent</item>
+        <item name="android:minHeight">48dp</item>
+    </style>
+    <style name="CameraTheme" parent="AppTheme">
+        <item name="android:windowBackground">@color/camera</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="AppTheme" parent="BaseTheme">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:alertDialogTheme">@style/KirschDialog</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:windowLightStatusBar">@bool/light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_bars</item>
         <!--
             Every screen is drawn edge to edge (see SystemBars) and pads itself
             for the system-bar and cutout insets, so the bars stay transparent

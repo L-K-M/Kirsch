@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Matrix
@@ -11,15 +12,21 @@ import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.RippleDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.Camera2BurstController
 import ch.lkmc.kirsch.capture.CaptureProfile
@@ -57,7 +64,13 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
-    private var libraryLoading = false
+    private lateinit var modeButton: TextView
+    private lateinit var hint: TextView
+    private lateinit var permissionView: View
+    private lateinit var allowButton: TextView
+    private var cameraReady = false
+    private var permissionRequested = false
+    private var library: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,7 +96,15 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
         }
         shutterButton.setOnClickListener { startScan() }
-        libraryButton.setOnClickListener { showLibraryDialog() }
+        libraryButton.setOnClickListener {
+            library = showLibrary(onDismiss = { library = null }) { scan ->
+                if (scan.failed) showRetryDialog(scan)
+                else startActivity(ReviewActivity.intent(this, scan.manifest))
+            }
+        }
+        modeButton.setOnClickListener {
+            chooseCaptureMode { startCameraIfReady() }
+        }
         settingsButton.setOnClickListener {
             startActivity(SettingsActivity.intent(this))
         }
@@ -102,6 +123,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             }.getOrDefault(false)
             if (ready) {
                 pendingReviewScanId = null
+                library?.dismiss()
                 startActivity(ReviewActivity.intent(this, manifest))
                 return
             }
@@ -122,6 +144,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     override fun onDestroy() {
+        library?.dismiss()
         controller.shutdown()
         super.onDestroy()
     }
@@ -137,7 +160,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         ) {
             startCameraIfReady()
         } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
-            showStatus(getString(R.string.camera_permission_needed))
+            showPermission()
         }
     }
 
@@ -145,7 +168,8 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         val printId = preferences(this).getString(PREF_PRINT_ID, null)
             ?.takeIf(String::isNotBlank)
             ?: getString(R.string.unassigned_print_id)
-        statusChip.visibility = View.GONE
+        statusChip.show(false)
+        shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         pendingReviewScanId = controller.capture(printId, textureView.display?.rotation ?: Surface.ROTATION_0)
     }
 
@@ -159,11 +183,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             capturing = busy
-            shutterButton.isEnabled = !busy
-            shutterButton.alpha = if (busy) 0.4f else 1f
-            libraryButton.isEnabled = !busy
-            settingsButton.isEnabled = !busy
-            if (busy) overlay.hide() else overlay.showFraming(getString(R.string.framing_hint))
+            refreshControls()
         }
     }
 
@@ -174,8 +194,10 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 showStatus(getString(R.string.sweep_hold_still))
                 return@runOnUiThread
             }
-            if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.visibility = View.GONE
-            overlay.showSweeping(getString(R.string.sweep_hint))
+            if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.show(false)
+            overlay.showSweeping()
+            if (hint.text != getString(R.string.sweep_hint)) hint.setText(R.string.sweep_hint)
+            hint.show(statusChip.visibility != View.VISIBLE)
             overlay.setSweepProgress(progress, directions)
         }
     }
@@ -183,6 +205,10 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onPreviewConfigured(width: Int, height: Int) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            if (!resumed) return@runOnUiThread
+            cameraReady = true
+            if (statusChip.text == getString(R.string.camera_starting)) statusChip.show(false)
+            refreshControls()
             previewWidth = width
             previewHeight = height
             configureTransform()
@@ -216,11 +242,10 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val scanId = result.manifest.parentFile?.name
-            statusChip.text = getString(R.string.scan_ready)
-            statusChip.visibility = View.VISIBLE
-            statusChip.announceForAccessibility(statusChip.text)
+            if (!capturing) showStatus(getString(R.string.scan_ready))
             if (resumed && !capturing && scanId != null && scanId == pendingReviewScanId) {
                 pendingReviewScanId = null
+                library?.dismiss()
                 startActivity(ReviewActivity.intent(this, result.manifest))
             }
         }
@@ -233,19 +258,54 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private fun showStatus(message: String) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            hint.show(false)
             statusChip.text = message
             statusChip.visibility = View.VISIBLE
         }
     }
 
+    private fun refreshControls() {
+        shutterButton.isEnabled = cameraReady && !capturing
+        shutterButton.alpha = if (shutterButton.isEnabled) 1f else 0.38f
+        listOf(libraryButton, settingsButton, modeButton).forEach {
+            it.isEnabled = !capturing
+            it.alpha = if (capturing) 0.45f else 1f
+        }
+        if (cameraReady && !capturing) overlay.showFraming() else overlay.hide()
+        hint.setText(R.string.framing_hint)
+        hint.show(cameraReady && !capturing && statusChip.visibility != View.VISIBLE)
+    }
+
+    private fun showPermission() {
+        val canAsk = shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
+        permissionView.show(true)
+        allowButton.setText(if (canAsk) R.string.camera_allow else R.string.camera_settings)
+        allowButton.setOnClickListener {
+            if (canAsk) requestCamera() else {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        }
+    }
+
+    private fun requestCamera() {
+        permissionRequested = true
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
+    }
+
     private fun startCameraIfReady() {
         if (!resumed || !textureView.isAvailable) return
+        val profile = selectedProfile(preferences(this))
+        modeButton.setText(profile.shortName)
+        cameraReady = false
+        statusChip.show(false)
+        refreshControls()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
+            if (permissionRequested) showPermission() else requestCamera()
             return
         }
-        overlay.showFraming(getString(R.string.framing_hint))
-        controller.start(selectedProfile(preferences(this)))
+        permissionView.show(false)
+        showStatus(getString(R.string.camera_starting))
+        controller.start(profile)
     }
 
     /**
@@ -290,68 +350,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         textureView.setTransform(matrix)
     }
 
-    private fun showLibraryDialog() {
-        // Both the flag flips and the click that reads it run on the main
-        // thread; without the guard a double-tap would stack two dialogs.
-        if (libraryLoading) return
-        libraryLoading = true
-        val root = ScanProcessor(this).scanRoot()
-        // Listing every scan directory and parsing each manifest is file
-        // I/O that stalls the main thread once a library accumulates.
-        Thread({
-            // The whole body is guarded so an I/O failure still clears
-            // libraryLoading — otherwise the button would be dead until the
-            // app restarts.
-            val scans = runCatching {
-                root.listFiles { directory -> directory.isDirectory && File(directory, "scan.json").isFile }
-                    ?.mapNotNull { directory ->
-                        val manifest = File(directory, "scan.json")
-                        runCatching {
-                            val record = JSONObject(manifest.readText())
-                            val state = when (record.optString("state")) {
-                                "accepted" -> getString(R.string.scan_state_accepted)
-                                "review" -> getString(R.string.scan_state_review)
-                                "failed" -> getString(R.string.scan_state_failed)
-                                else -> return@runCatching null
-                            }
-                            LibraryScan(
-                                manifest,
-                                "${record.getString("scan_id")} · $state",
-                                record.optString("state") == "failed",
-                                record.optString("error"),
-                            )
-                        }.getOrNull()
-                    }
-                    ?.sortedByDescending { it.manifest.parentFile?.name }
-                    .orEmpty()
-            }
-            runOnUiThread {
-                libraryLoading = false
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                scans.fold(
-                    onSuccess = { list ->
-                        if (list.isEmpty()) {
-                            showStatus(getString(R.string.no_scans))
-                        } else {
-                            AlertDialog.Builder(this)
-                                .setTitle(R.string.library_title)
-                                .setItems(list.map { it.label }.toTypedArray()) { _, index ->
-                                    val scan = list[index]
-                                    if (scan.failed) showRetryDialog(scan) else {
-                                        startActivity(ReviewActivity.intent(this, scan.manifest))
-                                    }
-                                }
-                                .show()
-                        }
-                    },
-                    onFailure = { showStatus(getString(R.string.library_failed, it.message ?: it.javaClass.simpleName)) },
-                )
-            }
-        }, "kirsch-library").start()
-    }
-
-    private data class LibraryScan(val manifest: File, val label: String, val failed: Boolean, val error: String)
-
     private fun showRetryDialog(scan: LibraryScan) {
         AlertDialog.Builder(this)
             .setTitle(R.string.retry_scan_title)
@@ -366,132 +364,126 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     private fun buildUi() {
-        val root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+        val root = column().apply { setBackgroundColor(getColor(R.color.camera)) }
+        val compact = resources.configuration.screenHeightDp < 600
+        val header = row().apply {
+            setPadding(dp(20), dp(if (compact) 0 else 8), dp(16), dp(if (compact) 0 else 8))
+        }
+        val brand = label(Type.TITLE, getString(R.string.app_name), R.color.paper)
+        brand.compoundDrawablePadding = dp(10)
+        brand.setCompoundDrawablesRelative(symbol(R.drawable.ic_frame, R.color.gold, 26), null, null, null)
+        modeButton = label(Type.ACTION, color = R.color.gold).apply {
+            background = pressable(R.color.camera_surface, 28, R.color.paper)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(12), dp(8))
+            compoundDrawablePadding = dp(6)
+            setCompoundDrawablesRelative(null, null, symbol(R.drawable.ic_down, R.color.gold, 18), null)
+            isFocusable = true
+        }
+        if (resources.configuration.screenWidthDp / resources.configuration.fontScale < 310) {
+            brand.setCompoundDrawables(null, null, null, null)
+            brand.textSize = 20f
+            modeButton.textSize = 13f
+        }
+        header.addView(brand)
+        header.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
+        header.addView(modeButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(12) })
+        root.append(header)
+
         textureView = TextureView(this)
-        root.addView(
-            textureView,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
         overlay = SweepOverlayView(this)
-        root.addView(
-            overlay,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-
-        statusChip = TextView(this).apply {
-            setTextColor(0xFFF3EDE2.toInt())
-            textSize = 13f
+        val finder = FrameLayout(this).apply {
+            background = rounded(R.color.camera_surface, 28)
+            clipToOutline = true
+            addView(textureView)
+            addView(this@MainActivity.overlay)
+        }
+        val permission = column().apply {
             gravity = Gravity.CENTER
-            background = pill(0xB3151412.toInt())
+            setPadding(dp(24), dp(16), dp(24), dp(16))
+        }
+        permission.append(label(Type.SECTION, getString(R.string.camera_permission_needed), R.color.paper).apply {
+            gravity = Gravity.CENTER
+        }, bottom = 16)
+        allowButton = action(R.string.camera_allow, primary = true)
+        permission.addView(allowButton, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        permissionView = ScrollView(this).apply {
+            addView(permission)
+            isFillViewport = true
+            show(false)
+        }
+        finder.addView(permissionView)
+        root.fill(finder)
+
+        fun instruction(color: Int) = label(Type.ACTION, color = color).apply {
+            gravity = Gravity.CENTER
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            show(false)
         }
-        root.addView(
-            statusChip,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
-            ).apply { topMargin = dp(56) },
-        )
-
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(dp(24), dp(20), dp(24), dp(36))
+        hint = instruction(R.color.paper)
+        statusChip = instruction(R.color.gold)
+        val messages = FrameLayout(this).apply {
+            minimumHeight = dp(if (compact) 36 else 56)
+            listOf(hint, statusChip).forEach {
+                addView(it, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER,
+                ))
+            }
         }
-        libraryButton = pillButton(getString(R.string.library_button))
-        settingsButton = pillButton(getString(R.string.settings_button))
-        shutterButton = View(this).apply {
+        root.append(object : ScrollView(this) {
+            override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+                super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(
+                    dp(if (compact) 76 else 120), MeasureSpec.AT_MOST,
+                ))
+            }
+        }.apply { addView(messages) })
+        val controls = row().apply {
+            setPadding(dp(8), 0, dp(8), dp(if (compact) 4 else 20))
+        }
+        libraryButton = shortcut(R.string.library_button, R.drawable.ic_library)
+        settingsButton = shortcut(R.string.settings_button, R.drawable.ic_settings)
+        shutterButton = ImageView(this).apply {
             background = shutterDrawable()
             contentDescription = getString(R.string.shutter_description)
             isClickable = true
             isFocusable = true
         }
-        controls.addView(
-            libraryButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        controls.addView(shutterButton, LinearLayout.LayoutParams(dp(80), dp(80)))
-        controls.addView(
-            settingsButton,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        root.addView(
-            controls,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM,
-            ),
-        )
-
-        val title = TextView(this).apply {
-            setText(R.string.app_name)
-            setTextColor(0xCCF3EDE2.toInt())
-            textSize = 15f
-            letterSpacing = 0.25f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-        }
-        root.addView(
-            title,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
-            ).apply {
-                topMargin = dp(18)
-                leftMargin = dp(20)
-            },
-        )
+        controls.fill(libraryButton)
+        val diameter = dp(if (compact) 68 else 84)
+        controls.addView(shutterButton, diameter, diameter)
+        controls.fill(settingsButton)
+        root.append(readingWidth(controls, 480))
+        SystemBars.pad(root, left = true, top = true, right = true, bottom = true)
+        refreshControls()
         setContentView(root)
-
-        // The preview fills the window; only the chrome drawn over it moves
-        // out from under the status bar, the cutout, and the gesture bar.
-        SystemBars.pad(title, left = true, top = true)
-        SystemBars.offsetTopMargin(statusChip)
-        SystemBars.pad(controls, left = true, right = true, bottom = true)
     }
 
-    private fun pillButton(label: String): TextView = TextView(this).apply {
-        text = label
-        setTextColor(0xFFF3EDE2.toInt())
-        textSize = 14f
+    private fun shortcut(title: Int, icon: Int) = label(Type.NOTE, getString(title), R.color.paper).apply {
         gravity = Gravity.CENTER
-        background = pill(0xB3151412.toInt())
-        setPadding(dp(18), dp(10), dp(18), dp(10))
-        isClickable = true
         isFocusable = true
+        setPadding(dp(4), dp(8), dp(4), dp(8))
+        setCompoundDrawables(null, symbol(icon, R.color.paper, 26), null, null)
+        compoundDrawablePadding = dp(6)
+        background = pressable(android.R.color.transparent, 36, R.color.paper)
     }
 
-    private fun pill(color: Int): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = dp(22).toFloat()
-        setColor(color)
-    }
-
-    private fun shutterDrawable(): LayerDrawable {
+    private fun shutterDrawable(): RippleDrawable {
         val ring = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0x00000000)
-            setStroke(dp(4), 0xFFF3EDE2.toInt())
+            setStroke(dp(3), getColor(R.color.gold))
         }
         val core = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xFFF3EDE2.toInt())
+            setColor(getColor(R.color.gold))
         }
-        return LayerDrawable(arrayOf(ring, core)).apply {
-            val inset = dp(10)
+        val disc = LayerDrawable(arrayOf(ring, core)).apply {
+            val inset = dp(8)
             setLayerInset(1, inset, inset, inset, inset)
         }
+        return RippleDrawable(android.content.res.ColorStateList.valueOf(0x48000000), disc, null)
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

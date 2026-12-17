@@ -60,7 +60,7 @@ class ScanPreviewView(context: Context) : View(context) {
         val image = bitmap
         val preferredHeight = if (image == null) minimumHeight else {
             (width * image.height.toFloat() / image.width).toInt()
-                .coerceIn(minimumHeight, (440 * resources.displayMetrics.density).toInt())
+                .coerceIn(minimumHeight, context.dp((resources.configuration.screenHeightDp * 0.44f).toInt()).coerceAtLeast(minimumHeight))
         }
         setMeasuredDimension(width, resolveSize(preferredHeight, heightMeasureSpec))
     }

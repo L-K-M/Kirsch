@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Matches the icon photo's background so mask shapes blend seamlessly. -->
     <color name="ic_launcher_background">#3A3B38</color>
+    <color name="camera">#101113</color>
+    <color name="camera_surface">#282A2D</color>
+    <color name="paper">#FAFAFC</color>
+    <color name="gold">#FFBF50</color>
+    <color name="on_gold">#2E1B00</color>
+    <color name="canvas">#F4F5F7</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="soft">#E7E9ED</color>
+    <color name="ink">#181B20</color>
+    <color name="muted">#555D68</color>
+    <color name="accent">#874D00</color>
+    <color name="tint">#FFE9C7</color>
+    <color name="success">#11694D</color>
+    <color name="problem">#A92F2C</color>
+    <bool name="light_bars">true</bool>
 </resources>

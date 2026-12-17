@@ -1,9 +1,7 @@
 package ch.lkmc.kirsch
 
 import android.app.Activity
-import android.util.Log
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowInsets
 
 /**
@@ -17,8 +15,7 @@ import android.view.WindowInsets
  *
  * [optIn] turns the same behavior on for every supported release rather than
  * only Android 15, so the layout is identical everywhere and the insets a view
- * receives are never already applied by the decor. The camera preview also
- * genuinely wants the whole window; only the chrome on top of it needs to move.
+ * receives are never already applied by the decor.
  */
 object SystemBars {
     fun optIn(activity: Activity) {
@@ -63,45 +60,6 @@ object SystemBars {
                 startRight + if (right) bars.right else 0,
                 startBottom + if (bottom) bars.bottom else 0,
             )
-            insets
-        }
-        view.requestApplyInsets()
-    }
-
-    /**
-     * Same, for a view whose own padding is part of its appearance — a pill
-     * background would deform if the inset were added to it — so the offset
-     * goes into the layout margin instead.
-     *
-     * The call-once and no-nesting caveats on [pad] apply here for the same
-     * reasons: the margin at call time is the baseline, and insets are passed
-     * on unconsumed.
-     */
-    fun offsetTopMargin(view: View) {
-        val params = view.layoutParams as? ViewGroup.MarginLayoutParams
-        if (params == null) {
-            // Silently doing nothing would leave the view under the status
-            // bar with no trace. Throwing would take the camera screen down
-            // over a layout-params mismatch, which is worse than a view that
-            // sits too high, so this is loud in logcat and harmless on screen.
-            Log.w(
-                "Kirsch",
-                "offsetTopMargin needs MarginLayoutParams, got " +
-                    "${view.layoutParams?.javaClass?.simpleName}; inset not applied",
-            )
-            return
-        }
-        val startTop = params.topMargin
-        view.setOnApplyWindowInsetsListener { target, insets ->
-            val bars = insets.getInsets(
-                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
-            )
-            (target.layoutParams as? ViewGroup.MarginLayoutParams)?.let { current ->
-                if (current.topMargin != startTop + bars.top) {
-                    current.topMargin = startTop + bars.top
-                    target.requestLayout()
-                }
-            }
             insets
         }
         view.requestApplyInsets()

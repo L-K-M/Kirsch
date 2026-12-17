@@ -55,6 +55,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
         openScan(manifest)
 
         assertPreviewColor(Color.RED)
+        editCorners()
         instrumentation.runOnMainSync {
             val editor = requireNotNull(findView(requireNotNull(activity).window.decorView, CornerEditorView::class.java))
             assertTrue(editor.isEnabled)
@@ -98,6 +99,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
 
     fun testUnappliedCornerChangesBlockSavingAndSurviveRecreation() {
         openScan(createScan("review"))
+        editCorners()
         var draftX = 0.0
         instrumentation.runOnMainSync {
             val root = requireNotNull(activity).window.decorView
@@ -136,6 +138,35 @@ class ReviewActivityTest : InstrumentationTestCase() {
             val save = descendants(root).filterIsInstance<Button>()
                 .single { it.text == instrumentation.targetContext.getString(R.string.accept_scan) }
             assertFalse(save.isEnabled)
+        }
+    }
+
+    fun testCornerDragFollowsRotatedPhotoAndHandlesFitAtImageEdges() {
+        val manifest = createScan("review", 480, 480)
+        manifest.writeText(JSONObject(manifest.readText()).put("output_rotation_quarter_turns", 1).toString())
+        openScan(manifest, 480, 480)
+        editCorners()
+        instrumentation.runOnMainSync {
+            val editor = requireNotNull(findView(requireNotNull(activity).window.decorView, CornerEditorView::class.java))
+            editor.setNormalizedPoints(listOf(Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0)))
+            val render = Bitmap.createBitmap(editor.width, editor.height, Bitmap.Config.ARGB_8888)
+            editor.draw(Canvas(render))
+            val d = editor.resources.displayMetrics.density
+            val left = (editor.width - minOf(editor.width, editor.height)) / 2f
+            val top = (editor.height - minOf(editor.width, editor.height)) / 2f
+            val right = editor.width - left
+            val start = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val y = top + (if (action == MotionEvent.ACTION_DOWN) 16 else 56) * d
+                val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, right - 16 * d, y, 0)
+                editor.onTouchEvent(event)
+                event.recycle()
+            }
+            val moved = editor.normalizedPoints().first()
+            assertTrue("Dragging down on the right moves the source top left to the right", moved.x > 0)
+            assertEquals(0.0, moved.y, 0.00001)
+            assertEquals("Leave space for the handle", Color.TRANSPARENT, render.getPixel(0, 0))
+            render.recycle()
         }
     }
 
@@ -190,6 +221,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
     fun testFailedCorrectionInFlightKeepsDraftAcrossRecreation() {
         val manifest = createScan("review")
         openScan(manifest)
+        editCorners()
         val draft = listOf(Point(0.1, 0.1), Point(0.1, 0.1), Point(0.9, 0.9), Point(0.1, 0.9))
         instrumentation.runOnMainSync {
             val editor = requireNotNull(findView(requireNotNull(activity).window.decorView, CornerEditorView::class.java))
@@ -245,7 +277,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
             assertTrue("The operation should start", started.await(5, TimeUnit.SECONDS))
             recreateReview()
             allowCompletion.countDown()
-            awaitMessage("scan.json")
+            awaitMessage(instrumentation.targetContext.getString(R.string.scan_accepted))
             assertPreviewColor(Color.GREEN)
             instrumentation.runOnMainSync {
                 val root = requireNotNull(activity).window.decorView
@@ -401,6 +433,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
 
     fun testApplyingReorderedCornersClearsTheDraftAndEnablesSaving() {
         openScan(createScan("review"))
+        editCorners()
         instrumentation.runOnMainSync {
             val root = requireNotNull(activity).window.decorView
             val editor = requireNotNull(findView(root, CornerEditorView::class.java))
@@ -444,6 +477,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
         val sourceHeight = 697
         val manifest = createScan("review", sourceWidth, sourceHeight)
         openScan(manifest, sourceWidth, sourceHeight)
+        editCorners()
         instrumentation.runOnMainSync {
             val current = requireNotNull(activity)
             val density = current.resources.displayMetrics.density
@@ -532,6 +566,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
 
     fun testFailedCornerApplicationKeepsTheDraftForCorrection() {
         openScan(createScan("review"))
+        editCorners()
         val draft = listOf(Point(0.1, 0.1), Point(0.1, 0.1), Point(0.9, 0.9), Point(0.1, 0.9))
         instrumentation.runOnMainSync {
             val root = requireNotNull(activity).window.decorView
@@ -591,6 +626,20 @@ class ReviewActivityTest : InstrumentationTestCase() {
             .put("gallery_uri", "content://media/external/images/media/1")
             .put("gallery_source_path", "saved.jpg"))
         return File(directory, "scan.json").apply { writeText(record.toString()) }
+    }
+
+    private fun editCorners() {
+        val corners = reviewButton(R.string.review_corners_section)
+        instrumentation.runOnMainSync {
+            assertTrue(corners.isShown)
+            assertTrue(corners.performClick())
+        }
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            val root = requireNotNull(activity).window.decorView
+            assertFalse(requireNotNull(findView(root, ScanPreviewView::class.java)).isShown)
+            assertTrue(requireNotNull(findView(root, CornerEditorView::class.java)).isShown)
+        }
     }
 
     private fun reviewButton(text: Int): Button {

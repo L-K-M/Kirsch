@@ -7,25 +7,27 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Spinner
 import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
 import ch.lkmc.kirsch.derivative.DerivativeStore
 import ch.lkmc.kirsch.derivative.RestorationRecipe
-import ch.lkmc.kirsch.scan.ScanManifestStore
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
+import ch.lkmc.kirsch.scan.ScanManifestStore
 import java.io.File
+import kotlin.math.abs
 import org.json.JSONObject
 import org.opencv.core.Point
-import kotlin.math.abs
 
 class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var manifestFile: File
@@ -39,6 +41,18 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var revertButton: Button
     private lateinit var saveButton: Button
     private lateinit var rotateButton: Button
+    private lateinit var heading: TextView
+    private lateinit var editor: LinearLayout
+    private lateinit var tools: LinearLayout
+    private lateinit var cornerActions: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var zoomHelp: TextView
+    private lateinit var saveNote: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var retry: Button
+    private var correcting = false
+    private var loaded = false
+    private var failed = false
     private val editingControls = mutableListOf<View>()
     private var loadGeneration = 0
     private var operationInProgress = true
@@ -53,6 +67,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         super.onCreate(savedInstanceState)
         SystemBars.optIn(this)
         manifestFile = File(requireNotNull(intent.getStringExtra(EXTRA_MANIFEST)))
+        correcting = savedInstanceState?.getBoolean(STATE_CORRECTING) == true
         buildUi()
         val draft = savedInstanceState?.getDoubleArray(STATE_DRAFT_CORNERS)
             ?.takeIf { it.size == 8 }
@@ -96,7 +111,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val message = result.fold(
             onSuccess = {
                 if (operation.kind == ReviewOperations.Kind.SAVE) getString(R.string.scan_accepted)
-                else getString(R.string.derivative_created, it.name)
+                else getString(R.string.derivative_created)
             },
             onFailure = { getString(R.string.processing_failed, it.message ?: it.javaClass.simpleName) },
         )
@@ -117,6 +132,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val restoredLabel: String?,
         val outputLabel: String,
         val advisory: String,
+        val rotation: Int,
     )
 
     /**
@@ -131,28 +147,32 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         completedOperationId: Long? = null,
     ) {
         val generation = ++loadGeneration
+        failed = false
+        statusOverride?.let { status.text = it }
         setBusy(true)
         Thread({
-            val loaded = runCatching(::readScan)
+            val result = runCatching(::readScan)
             runOnUiThread {
                 if (isFinishing || isDestroyed || generation != loadGeneration) {
                     // A superseded or abandoned load frees its bitmap right
                     // away instead of waiting for the GC to notice it.
-                    loaded.getOrNull()?.bitmap?.recycle()
-                    loaded.getOrNull()?.previewBitmap?.recycle()
+                    result.getOrNull()?.bitmap?.recycle()
+                    result.getOrNull()?.previewBitmap?.recycle()
                     return@runOnUiThread
                 }
-                loaded.fold(
+                result.fold(
                     onSuccess = { scan ->
-                        cornerEditor.setImage(scan.bitmap)
+                        cornerEditor.setImage(scan.bitmap, scan.rotation)
                         scanPreview.setImage(scan.previewBitmap)
                         previewDetails.text = getString(R.string.review_preview_dimensions, scan.pixelWidth, scan.pixelHeight)
                         qualityAdvisory.text = scan.advisory
-                        qualityAdvisory.visibility = if (scan.advisory.isEmpty()) View.GONE else View.VISIBLE
                         appliedPoints = scan.points
                         cornerEditor.setNormalizedPoints(pointsOverride ?: scan.points)
-                        status.text = statusOverride ?: scan.statusText
-                        readyStatus = status.text.toString()
+                        status.text = if (scan.editable) statusOverride ?: scan.statusText else scan.statusText
+                        readyStatus = scan.statusText
+                        loaded = true
+                        correcting = scan.editable && (hasUnappliedCorners() ||
+                            (correcting && (completedOperationId == null || pointsOverride != null)))
                         editable = scan.editable
                         restoredActive = scan.restoredLabel != null
                         completedOperationId?.let { ReviewOperations.acknowledge(manifestFile, it) }
@@ -161,18 +181,17 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                             val guidance = getString(R.string.unapplied_corners)
                             status.text = if (statusOverride == null) guidance else "$statusOverride\n$guidance"
                         }
-                        // What "SAVE TO PHOTOS" will actually export.
-                        // Enhancements replace the active output, so the user
-                        // needs to see which one is live.
                         activeOutput.text = scan.outputLabel
+                        if (!editable) heading.text = scan.outputLabel
                     },
                     onFailure = {
-                        operationInProgress = false
+                        failed = true
+                        setBusy(false)
                         val failure = getString(R.string.review_load_failed, it.message ?: it.javaClass.simpleName)
                         status.text = if (statusOverride == null) failure else "$statusOverride\n$failure"
                     },
                 )
-                if (statusOverride != null) status.announceForAccessibility(status.text)
+                if (failed || completedOperationId != null) scroll.scrollTo(0, 0)
             }
         }, "kirsch-scan-load").start()
     }
@@ -223,14 +242,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                 // never claimed to be in the gallery.
                 getString(R.string.scan_locked)
             } else {
-                getString(
-                    R.string.review_status,
-                    if (manifest.optBoolean("used_fusion")) {
-                        getString(R.string.review_output_fused)
-                    } else {
-                        getString(R.string.review_output_single)
-                    },
-                )
+                getString(if (manifest.optBoolean("used_fusion")) R.string.review_output_fused else R.string.review_output_single)
             }
             return LoadedScan(
                 bitmap,
@@ -250,6 +262,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         add(getString(if (accepted) R.string.review_fusion_saved_warning else R.string.review_fusion_warning))
                     }
                 }.joinToString("\n\n"),
+                manifest.optInt("output_rotation_quarter_turns"),
             )
         } catch (error: Throwable) {
             bitmap.recycle()
@@ -278,6 +291,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             for (index in derivatives.length() - 1 downTo 0) {
                 val entry = derivatives.optJSONObject(index) ?: continue
                 if (entry.optString("path") != preview) continue
+                if (entry.optString("recipe") == "rotate-clockwise") return getString(R.string.rotated_copy)
                 if (entry.optString("recipe") == "manual-rectification") {
                     return getString(R.string.active_output_corrected)
                 }
@@ -288,68 +302,108 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     }
 
     private fun buildUi() {
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(28))
-        }
-        content.addView(
-            TextView(this).apply {
-                setText(R.string.review_title)
-                setTextColor(0xFFF3EDE2.toInt())
-                textSize = 22f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            },
-        )
-        status = TextView(this).apply {
-            setText(R.string.loading_scan)
-            setTextColor(0xFFD7CFC3.toInt())
-            textSize = 13f
-            setPadding(0, dp(6), 0, 0)
-            accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        content.addView(status)
-
-        content.addView(sectionHeader(R.string.review_preview_section))
-        scanPreview = ScanPreviewView(this)
-        content.addView(scanPreview, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        content.addView(caption(R.string.review_preview_help))
-        rotateButton = Button(this).apply {
-            setText(R.string.rotate_scan)
-            setOnClickListener {
-                val scanManifest = manifestFile
-                runTask(getString(R.string.rotating_scan), DraftPolicy.RESET) {
-                    DerivativeStore.createRotation(scanManifest).file
-                }
-            }
-            editingControls += this
-        }
-        content.addView(rotateButton)
-        previewDetails = caption(R.string.loading_scan)
-        content.addView(previewDetails)
-        qualityAdvisory = TextView(this).apply {
-            setTextColor(0xFFFFB84D.toInt())
-            textSize = 14f
-            setPadding(0, dp(12), 0, 0)
-            visibility = View.GONE
+        val content = column().apply { setPadding(dp(16), 0, dp(16), dp(16)) }
+        status = label(Type.NOTE, getString(R.string.loading_scan)).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        content.addView(qualityAdvisory)
 
-        content.addView(sectionHeader(R.string.review_corners_section))
-        content.addView(caption(R.string.corner_editor_help))
-        cornerEditor = CornerEditorView(this)
-        cornerEditor.onCornersChanged = {
-            setBusy(operationInProgress)
-            status.text = if (hasUnappliedCorners()) getString(R.string.unapplied_corners) else readyStatus
+        retry = action(R.string.retry).apply { setOnClickListener { loadCurrentScan() } }
+        scanPreview = ScanPreviewView(this).apply {
+            background = rounded(R.color.camera, 16)
+            clipToOutline = true
         }
-        content.addView(
-            cornerEditor,
-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        content.append(scanPreview)
+        previewDetails = label(Type.NOTE).apply { gravity = Gravity.END }
+        val metadata = if (resources.configuration.screenWidthDp / resources.configuration.fontScale >= 340) {
+            row().apply {
+                fill(status)
+                addView(previewDetails)
+            }
+        } else {
+            column().apply {
+                append(status)
+                previewDetails.gravity = Gravity.START
+                append(previewDetails, 4)
+            }
+        }
+        content.append(metadata, 10)
+        content.append(retry, 16)
+        qualityAdvisory = label(Type.NOTE, color = R.color.accent).apply {
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = rounded(R.color.tint, 16)
+            setCompoundDrawablesRelative(symbol(R.drawable.ic_alert, R.color.accent, 20), null, null, null)
+            compoundDrawablePadding = dp(12)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        content.append(qualityAdvisory, 12)
+        tools = column()
+        rotateButton = tool(R.string.rotate_scan, R.drawable.ic_rotate) {
+            val scanManifest = manifestFile
+            runTask(getString(R.string.rotating_scan), DraftPolicy.RESET) {
+                DerivativeStore.createRotation(scanManifest).file
+            }
+        }
+        val buttons = listOf(
+            rotateButton,
+            tool(R.string.review_corners_section, R.drawable.ic_corners) { changeEditor(true) },
+            tool(R.string.review_enhance_section, R.drawable.ic_enhance) { showEnhancements() },
+            tool(R.string.archival_scale, R.drawable.ic_ruler) { showArchivalScaleDialog() },
         )
-        content.addView(
-            Button(this).apply {
-                setText(R.string.apply_manual_corners)
-                contentDescription = getString(R.string.apply_manual_corners)
+        val labelSpace = resources.configuration.screenWidthDp / resources.configuration.fontScale
+        val columns = when {
+            labelSpace >= 360 -> 4
+            labelSpace >= 200 -> 2
+            else -> 1
+        }
+        buttons.chunked(columns).forEach { group ->
+            tools.append(row().apply {
+                group.forEachIndexed { index, button ->
+                    if (index != 0) addView(View(context), dp(4), 1)
+                    fill(button)
+                }
+            }, 4)
+        }
+        revertButton = action(R.string.revert_to_unrestored).apply {
+            setOnClickListener {
+                val scanManifest = manifestFile
+                runTask(getString(R.string.reverting_to_unrestored)) {
+                    DerivativeStore.revertToUnrestored(scanManifest).file
+                }
+            }
+        }
+        tools.append(revertButton, 8)
+        content.append(tools, 12)
+        zoomHelp = label(Type.NOTE, getString(R.string.review_preview_help)).apply { gravity = Gravity.CENTER }
+        content.append(zoomHelp, 8)
+
+        cornerEditor = CornerEditorView(this).apply {
+            onCornersChanged = {
+                setBusy(operationInProgress)
+                // Moving the instructions above a handle during a drag changes
+                // its screen coordinates. Keep draft feedback in the footer.
+                if (status.text != readyStatus) status.text = readyStatus
+            }
+        }
+        editor = column().apply {
+            append(label(Type.BODY, getString(R.string.corner_editor_help)), bottom = 16)
+            append(cornerEditor)
+        }
+        content.append(editor, 12)
+
+        val footer = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
+        activeOutput = label(Type.LABEL).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        footer.append(activeOutput, bottom = 8)
+        saveGuidance = label(Type.NOTE, getString(R.string.review_apply_before_save), R.color.accent).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        footer.append(saveGuidance, bottom = 8)
+        cornerActions = row().apply {
+            val cancel = action(R.string.cancel_corners).apply { setOnClickListener { leaveEditor() } }
+            val apply = action(R.string.apply_manual_corners, primary = true).apply {
                 setOnClickListener {
                     val points = cornerEditor.normalizedPoints()
                     val scanManifest = manifestFile
@@ -357,102 +411,107 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         DerivativeStore.createManualRectification(scanManifest, points).file
                     }
                 }
-                editingControls += this
-            },
-        )
-        content.addView(caption(R.string.review_corners_caption))
-
-        content.addView(sectionHeader(R.string.review_enhance_section))
-        content.addView(caption(R.string.review_enhance_caption))
-        RestorationRecipe.entries.chunked(2).forEach { pair ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            pair.forEach { recipe ->
-                row.addView(
-                    Button(this).apply {
-                        text = recipe.label
-                        contentDescription = getString(R.string.create_restored_derivative, recipe.label)
-                        setOnClickListener {
-                            val scanManifest = manifestFile
-                            runTask(getString(R.string.processing_recipe, recipe.label)) {
-                                DerivativeStore.createRestoration(scanManifest, recipe).file
-                            }
-                        }
-                        editingControls += this
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
             }
-            content.addView(row)
+            editingControls.addAll(listOf(cancel, apply))
+            fill(cancel)
+            addView(View(context), dp(8), 1)
+            fill(apply)
         }
-        revertButton = Button(this).apply {
-            setText(R.string.revert_to_unrestored)
-            setOnClickListener {
-                val scanManifest = manifestFile
-                runTask(getString(R.string.reverting_to_unrestored)) {
-                    DerivativeStore.revertToUnrestored(scanManifest).file
-                }
-            }
-            editingControls += this
+        footer.append(cornerActions)
+        saveButton = action(R.string.accept_scan, primary = true).apply { setOnClickListener { saveScan() } }
+        footer.append(saveButton)
+        saveNote = label(Type.NOTE, getString(R.string.review_save_caption)).apply { gravity = Gravity.CENTER }
+        if (resources.configuration.screenHeightDp / resources.configuration.fontScale > 650) {
+            footer.append(saveNote, 8)
+        } else {
+            content.append(saveNote, 12)
         }
-        content.addView(revertButton)
-
-        content.addView(
-            Button(this).apply {
-                setText(R.string.archival_scale)
-                setOnClickListener { showArchivalScaleDialog() }
-                editingControls += this
-            },
-        )
-        content.addView(caption(R.string.review_scale_caption))
-        content.addView(caption(R.string.review_save_caption))
-
-        val footer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
-        }
-        activeOutput = TextView(this).apply {
-            setTextColor(0xFFFFB84D.toInt())
-            textSize = 13f
-            accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        footer.addView(activeOutput)
-        saveGuidance = TextView(this).apply {
-            setText(R.string.review_apply_before_save)
-            setTextColor(0xFFD7CFC3.toInt())
-            textSize = 12f
-            visibility = View.GONE
-            accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        footer.addView(saveGuidance)
-        saveButton = Button(this).apply {
-            setText(R.string.accept_scan)
-            setOnClickListener { saveScan() }
-            editingControls += this
-        }
-        footer.addView(saveButton)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF0E0D0B.toInt())
-            addView(
-                ScrollView(this@ReviewActivity).apply {
-                    addView(content, ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ))
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
-            )
-            addView(footer)
-        }
-        setContentView(root)
-        // Keep the single export action reachable while the image and corner
-        // controls scroll. Root insets also protect it from system bars and
-        // the keyboard after a crop changes the scrollable preview's height.
+        scroll = ScrollView(this).apply { addView(readingWidth(content)) }
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
+        val root = column()
+        heading = label(Type.TITLE, getString(R.string.review_title))
+        root.append(readingWidth(topBar(R.string.review_title, heading) { leaveEditor() }))
+        root.addView(progress, ViewGroup.LayoutParams.MATCH_PARENT, dp(4))
+        root.fill(scroll)
+        root.append(readingWidth(footer))
         SystemBars.pad(root, left = true, top = true, right = true, bottom = true, includeIme = true)
+        setContentView(root)
+    }
+
+    private fun tool(title: Int, icon: Int, click: () -> Unit) = action(title).apply {
+        style(Type.NOTE, R.color.ink)
+        setPadding(dp(4), dp(12), dp(4), dp(12))
+        background = pressable(R.color.surface, 18)
+        setCompoundDrawables(null, symbol(icon), null, null)
+        compoundDrawablePadding = dp(6)
+        setOnClickListener { click() }
+        editingControls.add(this)
+    }
+
+    private fun showEnhancements() {
+        val list = column().apply { setPadding(dp(12), dp(8), dp(12), 0) }
+        list.append(label(Type.NOTE, getString(R.string.review_enhance_caption)).apply {
+            setPadding(dp(16), 0, dp(16), dp(12))
+        })
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.review_enhance_section)
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        RestorationRecipe.entries.forEach { recipe ->
+            val description = when (recipe) {
+                RestorationRecipe.DESCREEN -> R.string.enhance_descreen
+                RestorationRecipe.DUST_SCRATCH -> R.string.enhance_dust
+                RestorationRecipe.FADE -> R.string.enhance_fade
+                RestorationRecipe.CLASSICAL_UPSCALE -> R.string.enhance_upscale
+            }
+            list.append(option(recipe.label, getString(description)) {
+                dialog.dismiss()
+                val scanManifest = manifestFile
+                runTask(getString(R.string.processing_recipe, recipe.label)) {
+                    DerivativeStore.createRestoration(scanManifest, recipe).file
+                }
+            })
+        }
+        dialog.show()
+    }
+
+    private fun changeEditor(open: Boolean) {
+        correcting = open
+        setBusy(operationInProgress)
+        scroll.scrollTo(0, 0)
+        scroll.alpha = 0.65f
+        scroll.animate().alpha(1f).setDuration(160).start()
+    }
+
+    private fun leaveEditor() {
+        if (!correcting || operationInProgress || failed) {
+            finish()
+            return
+        }
+        fun cancel() {
+            cornerEditor.setNormalizedPoints(appliedPoints)
+            status.text = readyStatus
+            changeEditor(false)
+        }
+        if (!hasUnappliedCorners()) {
+            cancel()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.discard_title)
+            .setPositiveButton(R.string.discard) { _, _ -> cancel() }
+            .setNegativeButton(R.string.keep_editing, null)
+            .show()
+    }
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (correcting) leaveEditor() else super.onBackPressed()
     }
 
     private fun runTask(message: String, draftPolicy: DraftPolicy = DraftPolicy.PRESERVE, operation: () -> File) {
-        if (operationInProgress) return
+        if (operationInProgress || !editable || failed) return
         val draft = cornerEditor.normalizedPoints()
         status.text = message
         setBusy(true)
@@ -472,7 +531,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
      * the unrestored master takes one tap instead of a revert cycle.
      */
     private fun saveScan() {
-        if (operationInProgress || hasUnappliedCorners()) return
+        if (operationInProgress || !editable || failed || correcting || hasUnappliedCorners()) return
         val previousStatus = status.text.toString()
         setBusy(true)
         status.setText(R.string.loading_save_versions)
@@ -520,7 +579,9 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         val name = restorationLabel(recipe)
                         getString(R.string.save_version_restored, name)
                     }
-                    "acquisition-derived" -> getString(R.string.save_version_rectified)
+                    "acquisition-derived" -> getString(
+                        if (record.optString("recipe") == "rotate-clockwise") R.string.rotated_copy else R.string.save_version_rectified,
+                    )
                     else -> getString(R.string.save_version_master)
                 }
                 if (path == active) activeIndex = choices.size
@@ -584,69 +645,67 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     }
 
     private fun showArchivalScaleDialog() {
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), 0, dp(20), 0)
+        val form = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
+        form.append(label(Type.NOTE, getString(R.string.review_scale_caption)))
+        fun dimension(title: Int) = field().apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            form.addField(title, this)
         }
-        val width = EditText(this).apply {
-            hint = getString(R.string.width_mm)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val width = dimension(R.string.width_mm)
+        val height = dimension(R.string.height_mm)
+        val authority = CheckBox(this).apply {
+            style(Type.BODY)
+            minHeight = dp(48)
+            setText(R.string.coplanar_target)
         }
-        val height = EditText(this).apply {
-            hint = getString(R.string.height_mm)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        form.append(authority, 12)
+        val target = field()
+        val targetRow = column().apply {
+            addField(R.string.target_id_optional, target)
+            show(false)
         }
-        val authority = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@ReviewActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf(getString(R.string.confirmed_dimensions), getString(R.string.coplanar_target)),
-            )
+        form.append(targetRow)
+        authority.setOnCheckedChangeListener { _, checked -> targetRow.show(checked) }
+        val failure = label(Type.NOTE, color = R.color.problem).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            show(false)
         }
-        val target = EditText(this).apply { hint = getString(R.string.target_id_optional) }
-        listOf(width, height, authority, target).forEach(form::addView)
-        AlertDialog.Builder(this)
+        form.append(failure, 8)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.archival_scale)
-            .setView(form)
-            .setPositiveButton(R.string.record_scale) { _, _ ->
-                val selectedAuthority = if (authority.selectedItemPosition == 0) {
-                    ScaleAuthority.CONFIRMED_DIMENSIONS
-                } else {
-                    ScaleAuthority.COPLANAR_TARGET
-                }
-                val result = runCatching {
-                    ArchivalMetadataStore.record(
-                        manifestFile,
-                        physicalWidthMm = requireNotNull(width.text.toString().toDoubleOrNull()),
-                        physicalHeightMm = requireNotNull(height.text.toString().toDoubleOrNull()),
-                        authority = selectedAuthority,
-                        targetId = target.text.toString().trim().ifEmpty { null },
-                    )
-                }
-                status.text = result.fold(
-                    onSuccess = { getString(R.string.scale_recorded, it.ppiX, it.ppiY) },
-                    onFailure = { getString(R.string.processing_failed, it.message ?: getString(R.string.invalid_dimensions)) },
-                )
-                status.announceForAccessibility(status.text)
-            }
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton(R.string.record_scale, null)
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-    }
-
-    private fun sectionHeader(resId: Int): TextView = TextView(this).apply {
-        setText(resId)
-        setTextColor(0xFFFFB84D.toInt())
-        textSize = 13f
-        letterSpacing = 0.1f
-        setTypeface(typeface, android.graphics.Typeface.BOLD)
-        setPadding(0, dp(24), 0, dp(6))
-    }
-
-    private fun caption(resId: Int): TextView = TextView(this).apply {
-        setText(resId)
-        setTextColor(0xFF8F887D.toInt())
-        textSize = 12f
-        setPadding(0, dp(4), 0, dp(4))
+        fun EditText.millimetres(): Double? {
+            val value = text.toString().trim().replace(',', '.').toDoubleOrNull()
+            if (value != null && value.isFinite() && value > 0) return value
+            requestFocus()
+            error = getString(R.string.invalid_dimensions)
+            return null
+        }
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val w = width.millimetres() ?: return@setOnClickListener
+            val h = height.millimetres() ?: return@setOnClickListener
+            val id = target.text.toString().trim().takeIf { authority.isChecked }
+            if (id != null && id.isBlank()) {
+                target.requestFocus()
+                target.error = getString(R.string.target_required)
+                return@setOnClickListener
+            }
+            val source = if (id == null) ScaleAuthority.CONFIRMED_DIMENSIONS else ScaleAuthority.COPLANAR_TARGET
+            runCatching { ArchivalMetadataStore.record(manifestFile, w, h, source, id) }.fold(
+                onSuccess = {
+                    dialog.dismiss()
+                    status.text = getString(R.string.scale_recorded, it.ppiX, it.ppiY)
+                    scroll.scrollTo(0, 0)
+                },
+                onFailure = {
+                    failure.show(true)
+                    failure.text = getString(R.string.processing_failed, it.message ?: getString(R.string.invalid_dimensions))
+                },
+            )
+        }
     }
 
     private fun sampleSize(file: File, maximumDimension: Int): Int {
@@ -657,16 +716,44 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         return sample
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
     private fun setBusy(busy: Boolean) {
         operationInProgress = busy
-        editingControls.forEach { it.isEnabled = !busy && editable }
-        cornerEditor.isEnabled = !busy && editable
-        revertButton.isEnabled = !busy && editable && restoredActive
-        saveButton.isEnabled = !busy && editable && !hasUnappliedCorners()
-        saveGuidance.visibility = if (editable && hasUnappliedCorners()) View.VISIBLE else View.GONE
-        rotateButton.isEnabled = !busy && editable && !hasUnappliedCorners()
+        val ready = loaded && !failed
+        val canEdit = ready && editable
+        val draft = hasUnappliedCorners()
+        val editing = canEdit && correcting
+        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+        retry.isEnabled = failed && !busy
+        retry.show(failed)
+        scanPreview.show(ready && !editing)
+        previewDetails.show(ready && !editing)
+        zoomHelp.show(ready && !editing)
+        qualityAdvisory.show(ready && !editing && qualityAdvisory.text.isNotEmpty())
+        tools.show(canEdit && !editing)
+        editor.show(editing)
+        cornerActions.show(editing)
+        saveGuidance.show(editing && draft)
+        saveNote.show(canEdit && !editing)
+        activeOutput.show(canEdit && !editing)
+        if (canEdit) {
+            val title = getString(if (editing) R.string.adjust_corners else R.string.review_title)
+            if (heading.text != title) heading.text = title
+        }
+        revertButton.show(canEdit && restoredActive)
+        saveButton.show(canEdit && !editing)
+        editingControls.forEach {
+            it.isEnabled = !busy && canEdit
+            it.alpha = if (busy) 0.55f else 1f
+        }
+        status.setTextColor(getColor(when {
+            failed -> R.color.problem
+            ready && !editable -> R.color.success
+            else -> R.color.muted
+        }))
+        cornerEditor.isEnabled = !busy && canEdit
+        revertButton.isEnabled = !busy && canEdit && restoredActive
+        saveButton.isEnabled = !busy && canEdit && !draft && !editing
+        rotateButton.isEnabled = !busy && canEdit && !draft
     }
 
     private fun hasUnappliedCorners(): Boolean {
@@ -677,6 +764,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_CORRECTING, correcting)
         if (editable) outState.putDoubleArray(STATE_DRAFT_CORNERS, cornerEditor.normalizedPoints().flatMap { listOf(it.x, it.y) }.toDoubleArray())
     }
 
@@ -690,6 +778,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
 
     companion object {
         private const val EXTRA_MANIFEST = "scanManifest"
+        private const val STATE_CORRECTING = "correcting"
         private const val STATE_DRAFT_CORNERS = "draftCorners"
         fun intent(context: Context, manifest: File): Intent =
             Intent(context, ReviewActivity::class.java).putExtra(EXTRA_MANIFEST, manifest.absolutePath)

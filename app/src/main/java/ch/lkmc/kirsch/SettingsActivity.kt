@@ -5,18 +5,9 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.view.View
-import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.EditText
-import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.CapturePackageZipper
-import ch.lkmc.kirsch.capture.CaptureProfile
 import ch.lkmc.kirsch.derivative.FeatureAvailability
 import ch.lkmc.kirsch.derivative.FeatureCatalog
 import ch.lkmc.kirsch.scan.ScanManifestStore
@@ -198,69 +189,63 @@ class SettingsActivity : Activity() {
     }
 
     private fun showFeatureStatus() {
-        val message = FeatureCatalog.features.joinToString("\n\n") { feature ->
-            if (feature.availability == FeatureAvailability.AVAILABLE) {
-                "${feature.label}: available"
-            } else {
-                "${feature.label}: unavailable\n${feature.reason}"
+        val list = column().apply { setPadding(dp(20), 0, dp(20), dp(12)) }
+        FeatureAvailability.entries.forEach { availability ->
+            val available = availability == FeatureAvailability.AVAILABLE
+            val title = if (available) R.string.features_on else R.string.features_off
+            list.append(label(Type.LABEL, getString(title), if (available) R.color.success else R.color.accent), 20)
+            FeatureCatalog.features.filter { it.availability == availability }.forEach { feature ->
+                list.append(label(Type.BODY, feature.label), 12)
+                feature.reason?.let { list.append(label(Type.NOTE, it), 4) }
             }
         }
         AlertDialog.Builder(this)
             .setTitle(R.string.feature_status)
-            .setMessage(message)
-            .setPositiveButton(android.R.string.ok, null)
+            .setView(ScrollView(this).apply { addView(list) })
+            .setPositiveButton(R.string.scan_done, null)
             .show()
     }
 
     private fun status(message: String) {
+        statusView.show(true)
         statusView.text = message
-        statusView.announceForAccessibility(message)
     }
 
     private fun buildUi() {
         val preferences = MainActivity.preferences(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(28))
+        val content = column().apply { setPadding(dp(20), 0, dp(20), dp(28)) }
+        fun section(title: Int) {
+            content.append(label(Type.SECTION, getString(title)), 24, 12)
         }
-        content.addView(
-            TextView(this).apply {
-                setText(R.string.settings_title)
-                setTextColor(0xFFF3EDE2.toInt())
-                textSize = 22f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
-            },
-        )
 
-        content.addView(sectionHeader(R.string.settings_capture_section))
-        val profiles = CaptureProfile.entries
-        val profileSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@SettingsActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                profiles.map(CaptureProfile::displayName),
-            )
-            setSelection(profiles.indexOf(MainActivity.selectedProfile(preferences)))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    preferences.edit()
-                        .putString(MainActivity.PREF_PROFILE, profiles[position].name)
-                        .apply()
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-            }
+        section(R.string.settings_capture_section)
+        val mode = column()
+        fun renderMode() {
+            val profile = MainActivity.selectedProfile(preferences)
+            mode.removeAllViews()
+            mode.append(option(profile.displayName, getString(profile.description), R.drawable.ic_layers, R.drawable.ic_down) {
+                chooseCaptureMode { renderMode() }
+            }.apply { background = pressable(R.color.tint) })
         }
-        content.addView(profileSpinner)
-        content.addView(caption(R.string.settings_capture_caption))
+        renderMode()
+        content.append(mode)
+        section(R.string.settings_data_section)
+        content.append(option(getString(R.string.export_captures), getString(R.string.settings_export_caption), R.drawable.ic_export) {
+            showExportDialog()
+        })
+        statusView = label(Type.NOTE, color = R.color.accent).apply {
+            accessibilityLiveRegion = TextView.ACCESSIBILITY_LIVE_REGION_POLITE
+            setPadding(dp(12), dp(10), dp(12), dp(2))
+            show(false)
+        }
+        content.append(statusView)
+        content.append(option(getString(R.string.feature_status), getString(R.string.settings_capabilities_caption), R.drawable.ic_enhance) {
+            showFeatureStatus()
+        }, 6)
 
-        content.addView(sectionHeader(R.string.settings_benchmark_section))
-        val printIdField = EditText(this).apply {
-            hint = getString(R.string.settings_print_id_hint)
+        val printIdField = field().apply {
             setText(preferences.getString(MainActivity.PREF_PRINT_ID, ""))
-            setTextColor(0xFFF3EDE2.toInt())
-            setHintTextColor(0xFFAAA399.toInt())
-            isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
         }
         printIdField.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -271,82 +256,15 @@ class SettingsActivity : Activity() {
                     .apply()
             }
         })
-        content.addView(printIdField)
-        content.addView(caption(R.string.settings_print_id_caption))
+        section(R.string.settings_benchmark_section)
+        content.append(label(Type.NOTE, getString(R.string.settings_print_id_caption)))
+        content.addField(R.string.settings_print_id_hint, printIdField)
 
-        content.addView(sectionHeader(R.string.settings_data_section))
-        content.addView(
-            Button(this).apply {
-                setText(R.string.export_captures)
-                setOnClickListener { showExportDialog() }
-            },
-        )
-        content.addView(caption(R.string.settings_export_caption))
-        content.addView(
-            Button(this).apply {
-                setText(R.string.feature_status)
-                setOnClickListener { showFeatureStatus() }
-            },
-        )
-        content.addView(caption(R.string.settings_capabilities_caption))
-
-        statusView = TextView(this).apply {
-            setTextColor(0xFFD7CFC3.toInt())
-            textSize = 13f
-            setPadding(0, dp(12), 0, 0)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        }
-        content.addView(statusView)
-
-        content.addView(sectionHeader(R.string.settings_about_section))
-        content.addView(
-            Button(this).apply {
-                setText(R.string.open_source_licenses)
-                setOnClickListener { startActivity(Intent(this@SettingsActivity, LicensesActivity::class.java)) }
-            },
-        )
-        content.addView(caption(R.string.settings_licenses_caption))
-
-        content.addView(
-            TextView(this).apply {
-                setText(R.string.settings_privacy_note)
-                setTextColor(0xFF8F887D.toInt())
-                textSize = 12f
-                setPadding(0, dp(20), 0, 0)
-            },
-        )
-
-        setContentView(
-            ScrollView(this).apply {
-                setBackgroundColor(0xFF0E0D0B.toInt())
-                addView(
-                    content,
-                    ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
-            },
-        )
-        // includeIme keeps the benchmark print-ID field above the keyboard.
-        SystemBars.pad(content, left = true, top = true, right = true, bottom = true, includeIme = true)
+        section(R.string.settings_about_section)
+        content.append(option(getString(R.string.open_source_licenses), getString(R.string.settings_licenses_caption), R.drawable.ic_license) {
+            startActivity(Intent(this, LicensesActivity::class.java))
+        })
+        content.append(label(Type.NOTE, getString(R.string.settings_privacy_note)), 16)
+        page(R.string.settings_title, content)
     }
-
-    private fun sectionHeader(resId: Int): TextView = TextView(this).apply {
-        setText(resId)
-        setTextColor(0xFFFFB84D.toInt())
-        textSize = 13f
-        letterSpacing = 0.1f
-        setTypeface(typeface, android.graphics.Typeface.BOLD)
-        setPadding(0, dp(24), 0, dp(6))
-    }
-
-    private fun caption(resId: Int): TextView = TextView(this).apply {
-        setText(resId)
-        setTextColor(0xFF8F887D.toInt())
-        textSize = 12f
-        setPadding(0, dp(4), 0, 0)
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

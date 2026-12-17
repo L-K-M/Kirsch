@@ -1,6 +1,8 @@
 package ch.lkmc.kirsch
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Path
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -26,12 +28,12 @@ class SweepOverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99F3EDE2.toInt()
+        color = context.getColor(R.color.gold)
         style = Paint.Style.STROKE
         strokeWidth = 2.5f * density
         strokeCap = Paint.Cap.ROUND
     }
-    private val scrimPaint = Paint().apply { color = 0x59000000 }
+    private val scrimPaint = Paint().apply { color = 0x99000000.toInt() }
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x40FFFFFF
         style = Paint.Style.STROKE
@@ -39,31 +41,26 @@ class SweepOverlayView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
     private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFB84D.toInt()
+        color = context.getColor(R.color.gold)
         style = Paint.Style.STROKE
         strokeWidth = 6f * density
         strokeCap = Paint.Cap.ROUND
     }
     private val flourishPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFB84D.toInt()
+        color = context.getColor(R.color.gold)
         style = Paint.Style.STROKE
         strokeWidth = 3f * density
     }
     private val percentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF3EDE2.toInt()
+        color = context.getColor(R.color.paper)
         textSize = 26f * density
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFF3EDE2.toInt()
-        textSize = 15f * density
-        textAlign = Paint.Align.CENTER
-    }
-    private val hintShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x80000000.toInt()
-        textSize = 15f * density
-        textAlign = Paint.Align.CENTER
+    private val guides = Path()
+    private val halo = Paint(guidePaint).apply {
+        strokeWidth = 5f * density
+        color = 0x70000000
     }
     private val arcBounds = RectF()
 
@@ -75,8 +72,6 @@ class SweepOverlayView(context: Context) : View(context) {
     private var mode = Mode.HIDDEN
     private var progress = 0f
     private var directions = FloatArray(4)
-    private var framingHint: String = ""
-    private var sweepHint: String = ""
 
     // Measured motion arrives in bursts, so the drawn ring chases the
     // reported values with a short exponential ease instead of jumping.
@@ -92,13 +87,12 @@ class SweepOverlayView(context: Context) : View(context) {
         const val FLOURISH_DURATION_MS = 450L
     }
 
-    fun showFraming(hint: String) {
+    fun showFraming() {
         mode = Mode.FRAMING
-        framingHint = hint
         invalidate()
     }
 
-    fun showSweeping(hint: String) {
+    fun showSweeping() {
         if (mode != Mode.SWEEPING) {
             progress = 0f
             directions = FloatArray(4)
@@ -108,7 +102,6 @@ class SweepOverlayView(context: Context) : View(context) {
             flourishStartMs = 0L
         }
         mode = Mode.SWEEPING
-        sweepHint = hint
         invalidate()
     }
 
@@ -134,30 +127,32 @@ class SweepOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun drawFraming(canvas: Canvas) {
-        val insetX = width * 0.12f
-        val insetY = height * 0.18f
-        val arm = 26f * density
-        val corners = arrayOf(
-            floatArrayOf(insetX, insetY, 1f, 1f),
-            floatArrayOf(width - insetX, insetY, -1f, 1f),
-            floatArrayOf(width - insetX, height - insetY, -1f, -1f),
-            floatArrayOf(insetX, height - insetY, 1f, -1f),
-        )
-        for ((x, y, dx, dy) in corners) {
-            canvas.drawLine(x, y, x + arm * dx, y, guidePaint)
-            canvas.drawLine(x, y, x, y + arm * dy, guidePaint)
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        guides.rewind()
+        val inset = min(w, h) * 0.08f
+        val arm = min(34f * density, min(w, h) * 0.16f)
+        val bend = arm * 0.42f
+        for (dx in listOf(-1, 1)) for (dy in listOf(-1, 1)) {
+            val x = if (dx == 1) inset else w - inset
+            val y = if (dy == 1) inset else h - inset
+            guides.moveTo(x + arm * dx, y)
+            guides.lineTo(x + bend * dx, y)
+            guides.quadTo(x, y, x, y + bend * dy)
+            guides.lineTo(x, y + arm * dy)
         }
-        // Below the top brackets: the bottom of the screen belongs to the
-        // controls row and must stay clear of overlay text.
-        drawHint(canvas, framingHint, insetY + 44f * density)
+    }
+
+    private fun drawFraming(canvas: Canvas) {
+        canvas.drawPath(guides, halo)
+        canvas.drawPath(guides, guidePaint)
     }
 
     private fun drawSweeping(canvas: Canvas) {
         val now = AnimationUtils.currentAnimationTimeMillis()
         val deltaSeconds = if (lastFrameMs == 0L) 0f else ((now - lastFrameMs) / 1000f).coerceIn(0f, 0.1f)
         lastFrameMs = now
-        val blend = 1f - exp(-deltaSeconds * CHASE_RATE)
+        val animate = ValueAnimator.areAnimatorsEnabled()
+        val blend = if (!animate) 1f else 1f - exp(-deltaSeconds * CHASE_RATE)
         displayedProgress += (progress - displayedProgress) * blend
         for (index in displayedDirections.indices) {
             displayedDirections[index] += (directions[index] - displayedDirections[index]) * blend
@@ -165,7 +160,7 @@ class SweepOverlayView(context: Context) : View(context) {
 
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
         val centerX = width / 2f
-        val centerY = height * 0.42f
+        val centerY = height / 2f
         val radius = min(width, height) * 0.19f
         arcBounds.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
         val segmentSpan = 90f - segmentGapDegrees
@@ -178,8 +173,8 @@ class SweepOverlayView(context: Context) : View(context) {
             }
         }
         val percent = "${(displayedProgress * 100).toInt()}%"
+        percentPaint.textSize = min(30f * density, radius * 0.62f)
         canvas.drawText(percent, centerX, centerY + percentPaint.textSize / 3f, percentPaint)
-        drawHint(canvas, sweepHint, centerY + radius + 34f * density)
 
         // A completed sweep (a genuinely covered one reports exactly 1)
         // gets a brief expanding-ring flourish while the frames persist.
@@ -187,7 +182,7 @@ class SweepOverlayView(context: Context) : View(context) {
             flourishStartMs = now
         }
         var flourishing = false
-        if (flourishStartMs != 0L) {
+        if (animate && flourishStartMs != 0L) {
             val phase = ((now - flourishStartMs).toFloat() / FLOURISH_DURATION_MS).coerceIn(0f, 1f)
             if (phase < 1f) {
                 flourishing = true
@@ -200,15 +195,5 @@ class SweepOverlayView(context: Context) : View(context) {
         val settling = abs(progress - displayedProgress) > SETTLE_EPSILON ||
             displayedDirections.indices.any { abs(directions[it] - displayedDirections[it]) > SETTLE_EPSILON }
         if (settling || flourishing) postInvalidateOnAnimation()
-    }
-
-    private fun drawHint(canvas: Canvas, hint: String, top: Float) {
-        if (hint.isEmpty()) return
-        val lineHeight = hintPaint.textSize * 1.35f
-        hint.split('\n').forEachIndexed { index, line ->
-            val y = top + index * lineHeight
-            canvas.drawText(line, width / 2f + density, y + density, hintShadow)
-            canvas.drawText(line, width / 2f, y, hintPaint)
-        }
     }
 }

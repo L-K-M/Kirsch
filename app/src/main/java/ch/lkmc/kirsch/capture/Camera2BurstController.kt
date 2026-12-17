@@ -250,7 +250,7 @@ class Camera2BurstController(
             if (requestedProfile.sweep) {
                 listener.onSweepProgress(0f, 0, FloatArray(4))
             } else {
-                status("Waiting for preview 3A convergence")
+                status("Focusing…")
             }
             latestPreviewResult?.let(::maybeBeginThreeALock)
             cameraHandler.postDelayed({
@@ -428,7 +428,6 @@ class Camera2BurstController(
                     captureSession = session
                     startAutomaticPreview(session, camera, selected, openGeneration)
                     listener.onPreviewConfigured(selected.previewSize.width, selected.previewSize.height)
-                    status("Camera ready")
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
