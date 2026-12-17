@@ -54,7 +54,8 @@ class ScanProcessor(private val context: Context) {
         val thermalStart = context.getSystemService(PowerManager::class.java)?.currentThermalStatus
         val stateMachine = ScanStateMachine(ScanState.QUEUED)
         writeState(manifestFile, captureId, stateMachine.transition(ScanState.PROCESSING), processingAttempt)
-        val (_, frames) = CaptureFrameLoader.load(captureDirectory)
+        val capture = CaptureFrameLoader.open(captureDirectory)
+        val frames = capture.loadSelected()
         val resources = frames.map { it.bgr }.toMutableList()
         fun own(image: Mat): Mat = image.also { resources += it }
         try {
@@ -68,7 +69,9 @@ class ScanProcessor(private val context: Context) {
             val fused: ConservativeFusion.Result
             if (frames.size >= 3) {
                 val fallbackImage = own(frames[referenceIndex].bgr.clone())
-                val registration = runCatching { BurstRegistration.register(frames, assessment) }.getOrElse { error ->
+                val registration = runCatching {
+                    BurstRegistration.register(frames, assessment, capture.substitutes())
+                }.getOrElse { error ->
                     fusionFailure = error.message ?: error.javaClass.simpleName
                     null
                 }
@@ -138,7 +141,7 @@ class ScanProcessor(private val context: Context) {
             val reportFile = File(root, "processing-report.json")
             val report = JSONObject()
                 .put("capture_id", captureId)
-                .put("processor", "opencv-orb-magsac-conservative-v3")
+                .put("processor", "opencv-orb-magsac-conservative-v4")
                 .put("used_fusion", usedFusion)
                 .put("fusion_failure", fusionFailure)
                 .put("reference_frame", frames[referenceIndex].index)
