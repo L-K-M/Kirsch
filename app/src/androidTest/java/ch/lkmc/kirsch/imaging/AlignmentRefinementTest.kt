@@ -73,14 +73,23 @@ class AlignmentRefinementTest : InstrumentationTestCase() {
         val referenceGray = gray(print)
         val aligned = Mat()
         val valid = Mat()
+        val expected = Mat()
+        val difference = Mat()
         try {
             val outcome = AlignmentRefinement(referenceGray).use { warpAndRefine(it, view, toReference, print.size(), aligned, valid) }
             val measured = requireNotNull(outcome.homographyOnly) { "Alignment was not measurable" }
             Log.i("KirschAlignmentTest", "aligned=${measured.toJson()}")
-            assertTrue("The homography did not line up: ${measured.toJson()}", measured.aligned && measured.p90Pixels!! <= 0.5)
+            // The same thresholds that skip the correction passes.
+            assertTrue(
+                "The homography did not line up: ${measured.toJson()}",
+                measured.p90Pixels!! <= 0.5 && measured.tracked >= 0.9 * measured.points,
+            )
             assertNull("An aligned view was corrected: ${outcome.corrected?.toJson()}", outcome.corrected)
+            Imgproc.warpPerspective(view, expected, toReference, print.size())
+            Core.absdiff(aligned, expected, difference)
+            assertEquals("The homography warp was changed", 0, Core.countNonZero(difference.reshape(1)))
         } finally {
-            listOf(print, toView, view, toReference, referenceGray, aligned, valid).forEach(Mat::release)
+            listOf(print, toView, view, toReference, referenceGray, aligned, valid, expected, difference).forEach(Mat::release)
         }
     }
 

@@ -79,7 +79,8 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
     /**
      * Returns the detail ratio of [warped] over the reference, in standard
      * deviation units, or null when fewer than 5% of the pixels can be
-     * compared. [valid] marks pixels that [warped] covers.
+     * compared or the reference shows no detail there. [valid] marks pixels
+     * that [warped] covers.
      */
     fun ratio(warped: Mat, valid: Mat): Double? {
         val temporary = mutableListOf<Mat>()
