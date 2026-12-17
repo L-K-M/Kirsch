@@ -36,20 +36,23 @@ blur. No user photos were used.
   so the gate rejected sharp views as well as blurred ones.
 - **Correction:** registration now compares each registered view with the
   reference on the same pixels. The comparison uses half resolution,
-  removes the sensor noise estimate, and skips saturated pixels and pixels
-  whose low-pass brightness differs by more than 12. The new ratio was
-  0.977 for every sharp view, whatever the glare position or framing. With
+  discounts part of the sensor noise, and skips pixels within a few levels
+  of clipping and pixels whose low-pass brightness differs by more than
+  12. The new ratio was 0.977 for every sharp view, whatever the glare
+  position or framing. With
   blur it fell to 0.943, 0.913, 0.873, 0.826, 0.729, 0.643 and 0.524 at 1,
   2, 3, 4, 6, 8 and 12 pixels. On the same sweeps, the 0.6 gate on the
   pre-#57 score sat between 4 and 4.5 pixels. Views now need a ratio of at
   least 0.8, which keeps that tolerance. The pre-registration score only
   skips views below 0.1 of the reference, about 12 pixels of blur. When
-  fewer than 5% of the half-resolution pixels can be compared, the view is
-  kept, because it already passed every geometry gate.
+  fewer than 5% of the half-resolution pixels can be compared, the old
+  gate decides: the score must reach 0.6 of the reference's.
 - **Evidence:** a native regression puts saturated glare over the scoring
   patches. Its score ratio was 0.48, which the old gate rejected, and its
   detail ratio is 0.995. A second regression rejects 9 pixels of motion
-  blur with a ratio of 0.667 and accepts 2 pixels. In the earlier private
+  blur with a ratio of 0.667 and accepts 2 pixels. On a page whose paper
+  sits above 235, 5 pixels of blur measure 0.774; an earlier window that
+  stopped at 235 left nothing to compare there. In the earlier private
   replays, views with score ratios from 0.30 to 0.59 registered and fused,
   and edge gradients matched the reference. Real sweeps have not been
   replayed with the new check yet.

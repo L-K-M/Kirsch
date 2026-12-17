@@ -31,14 +31,21 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
 
         private const val LOW_PASS_SIGMA = 3.0
         private const val MAXIMUM_LOW_PASS_DIFFERENCE = 12.0
+        // Bright paper often sits above 235, so only pixels within a few
+        // levels of clipping are skipped at the top.
         private const val MINIMUM_LUMA = 16.0
-        private const val MAXIMUM_LUMA = 235.0
+        private const val MAXIMUM_LUMA = 250.0
         private const val BORDER_EROSION = 5.0
         private const val MINIMUM_MEASURED_FRACTION = 0.05
 
-        // Same white-noise calibration as the reference choice: the mixed
-        // second derivative has gain 36, the Laplacian after a 3x3 Gaussian
-        // blur 13/32.
+        // The reference choice's white-noise calibration: the mixed second
+        // derivative has gain 36, the Laplacian after a 3x3 Gaussian blur
+        // 13/32. After pyrDown the noise is no longer white, and the exact
+        // ratio is about 0.075, so this removes only about 15% of the noise
+        // energy. The exact ratio was tried: where noise dominates it divides
+        // two near-zero differences, and a blank area with strong noise
+        // measured 1.2 to 1.7 instead of about 0.95. MINIMUM_RATIO is
+        // calibrated with this partial discount.
         private const val NOISE_VARIANCE_RATIO = (13.0 / 32.0) / 36.0
         private const val MIN_RETAINED_VARIANCE = 0.10
     }
@@ -71,8 +78,8 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
 
     /**
      * Returns the detail ratio of [warped] over the reference, in standard
-     * deviation units, or null when too few comparable pixels remain. [valid]
-     * marks pixels that [warped] covers.
+     * deviation units, or null when fewer than 5% of the pixels can be
+     * compared. [valid] marks pixels that [warped] covers.
      */
     fun ratio(warped: Mat, valid: Mat): Double? {
         val temporary = mutableListOf<Mat>()

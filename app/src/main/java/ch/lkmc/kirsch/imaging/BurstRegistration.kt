@@ -28,6 +28,10 @@ object BurstRegistration {
     // motion blur in synthetic sweeps). [MatchedDetail] makes the actual blur
     // decision on the registered pixels.
     private const val MINIMUM_PREFILTER_SHARPNESS_RATIO = 0.1
+    // A registered view with too little detail to compare (almost all of the
+    // overlap clipped or changed by glare) gets the gate that applied before
+    // [MatchedDetail]: its score must reach this fraction of the reference's.
+    private const val UNMEASURED_MINIMUM_SHARPNESS_RATIO = 0.6
     private const val MAX_PATCH_SIDE = 320
     private const val OUTLIER_DISCOUNT = 0.75
     // White noise variance scales with the sum of squared filter weights.
@@ -111,6 +115,7 @@ object BurstRegistration {
         val referenceIndex = assessment.referenceIndex
         val reference = frames[referenceIndex].bgr
         val minimumSharpness = scores[referenceIndex] * MINIMUM_PREFILTER_SHARPNESS_RATIO
+        val minimumUnmeasuredSharpness = scores[referenceIndex] * UNMEASURED_MINIMUM_SHARPNESS_RATIO
         val orb = ORB.create(8_000)
         val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
         val referenceGray = gray(reference)
@@ -133,7 +138,10 @@ object BurstRegistration {
                 val registration = if (score < minimumSharpness) {
                     rejected("frame_too_blurred")
                 } else {
-                    registerOne(frame, reference, referencePoints, referenceDescriptors, orb, matcher, matchedDetail)
+                    registerOne(
+                        frame, reference, referencePoints, referenceDescriptors, orb, matcher, matchedDetail,
+                        lowScore = score < minimumUnmeasuredSharpness,
+                    )
                 }
                 if (registration.accepted) {
                     aligned += requireNotNull(registration.image)
@@ -208,6 +216,7 @@ object BurstRegistration {
         orb: ORB,
         matcher: DescriptorMatcher,
         detail: MatchedDetail,
+        lowScore: Boolean,
     ): RegisteredFrame {
         val temporary = mutableListOf<Mat>()
         val pairs = mutableListOf<org.opencv.core.MatOfDMatch>()
@@ -285,13 +294,11 @@ object BurstRegistration {
             if (Core.countNonZero(valid) < reference.total() * 0.5) {
                 return rejected("insufficient_overlap", good.size, inliers.size)
             }
-            // Unmeasurable detail (almost all of the overlap saturated or
-            // changed by glare) keeps the view: it already passed every
-            // geometry gate, and fusion keeps the reference where they differ.
             val detailRatio = detail.ratio(warped, valid)
-            if (detailRatio != null && detailRatio < MatchedDetail.MINIMUM_RATIO) {
+            val blurred = if (detailRatio != null) detailRatio < MatchedDetail.MINIMUM_RATIO else lowScore
+            if (blurred) {
                 return rejected("frame_too_blurred", good.size, inliers.size).also {
-                    it.report.put("detail_ratio", detailRatio)
+                    it.report.put("detail_ratio", detailRatio ?: JSONObject.NULL)
                 }
             }
             accepted = true

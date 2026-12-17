@@ -467,39 +467,101 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testBlurOnABrightPageIsMeasured() {
+        // Paper above 235 once left only the few words comparable, under 5%
+        // of the view, so blur on a page could not be measured.
+        val page = brightPage(244.0, 4.0, 6)
+        val reference = view(page, 60, 60, 640)
+        val blurred = motionBlurred(view(page, 60, 60, 640), 5)
+        page.release()
+        val gray = Mat().also { Imgproc.cvtColor(reference, it, Imgproc.COLOR_BGR2GRAY) }
+        val valid = Mat(640, 640, CvType.CV_8UC1, Scalar(255.0))
+        try {
+            val ratio = MatchedDetail(gray).use { it.ratio(blurred, valid) }
+            Log.i("KirschQualityTest", "bright_page blurred=$ratio")
+            assertNotNull("Blur on the page was not measured", ratio)
+            assertTrue("Blur on the page was not rejected: $ratio", ratio!! < MatchedDetail.MINIMUM_RATIO)
+        } finally {
+            listOf(reference, blurred, gray, valid).forEach(Mat::release)
+        }
+    }
+
+    fun testUnmeasurableDetailFallsBackToTheScoreGate() {
+        // On paper clipped almost everywhere, heavy blur leaves too little to
+        // compare after registration, so the score taken before registration
+        // decides.
+        val page = brightPage(254.0, 1.4, 9)
+        val frames = listOf(
+            CaptureFrameLoader.LoadedFrame(0, view(page, 60, 60, 640), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(1, view(page, 66, 54, 640), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(2, motionBlurred(view(page, 52, 68, 640), 9), 1.0, 8),
+        )
+        var result: BurstRegistration.Result? = null
+        try {
+            result = BurstRegistration.register(frames)
+            val attempts = (0 until result.report.length()).map(result.report::getJSONObject).associateBy { it.getInt("frame") }
+            val heavy = attempts.getValue(2)
+            Log.i("KirschQualityTest", "clipped_page_attempts=${attempts.values}")
+            assertEquals("frame_too_blurred", heavy.getString("error"))
+            assertTrue("Detail was measured after all: $heavy", heavy.isNull("detail_ratio"))
+            assertEquals(2, result.acceptedFrameCount)
+        } finally {
+            page.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
     fun testWarpInterpolationOfNoiseIsNotMeasuredAsBlur() {
-        // A blank print area shows only sensor noise, and half a pixel of
-        // warp interpolation smooths noise somewhat like blur. The noise
-        // estimate falls with it, so the ratio stays near 0.95; across noise
-        // levels of 2 to 16 and sub-pixel shifts it stayed at or above 0.90.
-        val random = Random(71)
+        // A blank print area shows only sensor noise, and warp interpolation
+        // smooths noise somewhat like blur. The noise estimate falls with it,
+        // so the ratio stays near 0.95 for weak and strong noise, sub-pixel
+        // and registration-sized shifts, and a small rotation.
+        val warps = listOf(0.5 to 0.0, 1.5 to 0.0, 0.5 to 1.0, 1.5 to 1.0)
         val side = 480
-        val blank = Mat(side, side, CvType.CV_8UC3).also { image ->
-            image.put(0, 0, ByteArray(side * side * 3) { (128 + random.nextGaussian() * 4).toInt().coerceIn(0, 255).toByte() })
+        for (sigma in listOf(2.0, 4.0, 16.0)) {
+            val random = Random(71)
+            val blank = Mat(side, side, CvType.CV_8UC3).also { image ->
+                image.put(0, 0, ByteArray(side * side * 3) { (128 + random.nextGaussian() * sigma).toInt().coerceIn(0, 255).toByte() })
+            }
+            try {
+                for ((shift, degrees) in warps) {
+                    val ratio = warpedRatio(blank, shift, degrees)
+                    Log.i("KirschQualityTest", "noise=$sigma shift=$shift rotation=$degrees blank=$ratio")
+                    assertTrue("Noise of $sigma after $shift px and $degrees degrees was measured as blur: $ratio", ratio >= 0.85)
+                }
+            } finally {
+                blank.release()
+            }
         }
         val source = multiscalePrint()
         val print = view(source, 100, 100, side)
         source.release()
-        val shift = Mat(2, 3, CvType.CV_64FC1).also { it.put(0, 0, 1.0, 0.0, 0.5, 0.0, 1.0, 0.5) }
-        val valid = Mat(side, side, CvType.CV_8UC1, Scalar(255.0))
         try {
-            val ratios = listOf(blank, print).map { image ->
-                val gray = Mat().also { Imgproc.cvtColor(image, it, Imgproc.COLOR_BGR2GRAY) }
-                val shifted = Mat().also {
-                    Imgproc.warpAffine(image, it, shift, image.size(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
-                }
-                try {
-                    MatchedDetail(gray).use { it.ratio(shifted, valid) }
-                } finally {
-                    gray.release()
-                    shifted.release()
-                }
+            for ((shift, degrees) in warps) {
+                val ratio = warpedRatio(print, shift, degrees)
+                Log.i("KirschQualityTest", "shift=$shift rotation=$degrees print=$ratio")
+                assertTrue("Interpolation after $shift px and $degrees degrees lost print detail: $ratio", ratio >= 0.9)
             }
-            Log.i("KirschQualityTest", "half_pixel_shift blank=${ratios[0]} print=${ratios[1]}")
-            assertTrue("Interpolated noise was measured as blur: ${ratios[0]}", ratios[0]!! >= 0.85)
-            assertTrue("Half a pixel of interpolation lost print detail: ${ratios[1]}", ratios[1]!! >= 0.9)
         } finally {
-            listOf(blank, print, shift, valid).forEach(Mat::release)
+            print.release()
+        }
+    }
+
+    /** Detail ratio of [image] moved by [shift] pixels on both axes and turned [degrees] about its centre. */
+    private fun warpedRatio(image: Mat, shift: Double, degrees: Double): Double {
+        val gray = Mat().also { Imgproc.cvtColor(image, it, Imgproc.COLOR_BGR2GRAY) }
+        val transform = Imgproc.getRotationMatrix2D(Point(image.cols() / 2.0, image.rows() / 2.0), degrees, 1.0)
+        transform.put(0, 2, transform.get(0, 2)[0] + shift)
+        transform.put(1, 2, transform.get(1, 2)[0] + shift)
+        val warped = Mat()
+        val valid = Mat(image.rows(), image.cols(), CvType.CV_8UC1, Scalar(255.0))
+        try {
+            Imgproc.warpAffine(image, warped, transform, image.size(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+            return requireNotNull(MatchedDetail(gray).use { it.ratio(warped, valid) }) { "Nothing comparable" }
+        } finally {
+            listOf(gray, transform, warped, valid).forEach(Mat::release)
         }
     }
 
@@ -803,10 +865,36 @@ class ImagingQualityTest : InstrumentationTestCase() {
     /** A colour print with detail at several scales, so features survive blur that removes fine detail. */
     private fun multiscalePrint(): Mat {
         val random = Random(29)
+        val print = multiscaleTexture(random, 14.0, 120.0)
+        for (index in 0 until 30) {
+            val color = Scalar(random.nextInt(220).toDouble(), random.nextInt(220).toDouble(), random.nextInt(220).toDouble())
+            Imgproc.putText(
+                print, "K$index", Point(random.nextInt(680).toDouble(), 40.0 + random.nextInt(700)),
+                Imgproc.FONT_HERSHEY_SIMPLEX, 0.6 + random.nextDouble(), color, 2, Imgproc.LINE_AA,
+            )
+        }
+        return print
+    }
+
+    /** Paper at about [paper] with faint texture of [texture] levels, and [words] dark words to register on. */
+    private fun brightPage(paper: Double, texture: Double, words: Int): Mat {
+        val page = multiscaleTexture(Random(29), texture / 2.7, paper)
+        for (index in 0 until words) {
+            Imgproc.putText(
+                page, "Kirsch ${index * 37 % 1000}", Point(40.0 + index % 3 * 230, 90.0 + index / 3 * 230),
+                Imgproc.FONT_HERSHEY_SIMPLEX, 0.9, Scalar.all(40.0), 2, Imgproc.LINE_AA,
+            )
+        }
+        return page
+    }
+
+    /** 760-pixel grey texture with detail at several scales; its sum has a standard deviation of about 2.7 before [scale]. */
+    private fun multiscaleTexture(random: Random, scale: Double, offset: Double): Mat {
         val side = 760
         val sum = Mat.zeros(side, side, CvType.CV_32FC1)
         val layer = Mat(side, side, CvType.CV_32FC1)
         val values = FloatArray(side * side)
+        val gray = Mat()
         try {
             for ((sigma, weight) in listOf(0.0 to 0.6, 1.2 to 1.0, 3.0 to 1.4, 8.0 to 2.0)) {
                 for (index in values.indices) values[index] = random.nextGaussian().toFloat()
@@ -819,22 +907,12 @@ class ImagingQualityTest : InstrumentationTestCase() {
                 mean.release()
                 deviation.release()
             }
-            val gray = Mat()
-            sum.convertTo(gray, CvType.CV_8UC1, 14.0, 120.0)
-            val print = Mat()
-            Imgproc.cvtColor(gray, print, Imgproc.COLOR_GRAY2BGR)
-            gray.release()
-            for (index in 0 until 30) {
-                val color = Scalar(random.nextInt(220).toDouble(), random.nextInt(220).toDouble(), random.nextInt(220).toDouble())
-                Imgproc.putText(
-                    print, "K$index", Point(random.nextInt(680).toDouble(), 40.0 + random.nextInt(700)),
-                    Imgproc.FONT_HERSHEY_SIMPLEX, 0.6 + random.nextDouble(), color, 2, Imgproc.LINE_AA,
-                )
-            }
-            return print
+            sum.convertTo(gray, CvType.CV_8UC1, scale, offset)
+            return Mat().also { Imgproc.cvtColor(gray, it, Imgproc.COLOR_GRAY2BGR) }
         } finally {
             sum.release()
             layer.release()
+            gray.release()
         }
     }
 
