@@ -128,16 +128,19 @@ synthetic views of a smooth-toned print with YUV 4:2:0 sensor noise.
 - **Correction:** support grows with round dilations instead of square
   ones, and donor exclusions are interpolated from their coarse grid for
   each pixel. Next to dense glare that stays, correction fades in over 16
-  pixels. That glare must touch the corrected area, and pixels that fewer
-  than three registered views cover count as glare that stays, so a
-  correction that ends where views stop covering fades too. The same scene
-  now has 2 such steps. Isolated single-pixel speckle remains, as on
-  `main`. The fade leaves slightly more glare. Over pixels the reference's
-  glare lifts by at least 10 levels, the RMS error against the print was
-  39.3 on `main` and is 42.1 now. Where two clean views exist everywhere
-  it went from 3.35 to 3.13. On the emulator, full-size fusion of five
-  views took 3.0 to 4.6 s on `main` and 3.4 to 4.9 s with this change;
-  single runs varied by more than that.
+  pixels. That glare must touch the corrected area. Pixels that fewer than
+  three registered views cover count as glare that stays, so a correction
+  that ends where views stop covering fades too. So do pixels where the
+  reference is more than 10 levels above the darkest registered view,
+  which covers glare that every view shows to a similar degree. The same scene now has
+  2 such steps. Isolated single-pixel speckle remains, as on `main`. The
+  fade leaves slightly more glare. Over pixels the reference's glare lifts
+  by at least 10 levels, the RMS error against the print was 39.3 on
+  `main` and is 42.1 now. Where two clean views exist everywhere it went
+  from 3.35 to 3.13. Counting every lift above 10 levels, rather than only
+  spreads of 24, moved both figures by less than 0.05. On the emulator,
+  full-size fusion of five views took 3.0 to 4.6 s on `main` and 3.4 to
+  4.9 s with this change; single runs varied by more than that.
 - **Limits:** a shadow in one view looks like glare without two clean
   views. Within about 4 to 8 pixels of corrected glare it still fades the
   correction beside it; a regression checks that a shadow 12 pixels away

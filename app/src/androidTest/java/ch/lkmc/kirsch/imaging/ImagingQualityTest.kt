@@ -355,6 +355,38 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testCorrectionFadesWhereEveryViewShowsGlare() {
+        // Past the middle the other views show reflections of their own,
+        // 20 and 30 levels below the reference's. No view is clean there, and
+        // the spread is too small to call the reference an outlier. The glare
+        // stays, and the correction must not end in a cut.
+        val clean = Mat(96, 128, CvType.CV_8UC3, Scalar(100.0, 120.0, 140.0))
+        val reference = clean.clone()
+        Imgproc.rectangle(reference, Point(8.0, 16.0), Point(119.0, 79.0), Scalar(170.0, 190.0, 210.0), -1)
+        val images = listOf(reference) + listOf(50.0, 60.0).map { lift ->
+            clean.clone().also {
+                Imgproc.rectangle(it, Point(64.0, 16.0), Point(119.0, 79.0), Scalar(100.0 + lift, 120.0 + lift, 140.0 + lift), -1)
+            }
+        }
+        val masks = images.map { Mat(clean.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(images, masks, referenceIndex = 0)
+        try {
+            val row = (8..119).map { x -> result.image.get(48, x)[1] }
+            val largestStep = row.zipWithNext { a, b -> abs(b - a) }.maxOrNull() ?: 0.0
+            Log.i("KirschQualityTest", "glare_everywhere row=${row.map { it.toInt() }}")
+            assertTrue("The correction ends in a cut: $largestStep", largestStep < 30)
+            assertEquals("Glare with two clean views was not corrected", 120.0, result.image.get(48, 30)[1], 2.0)
+            assertTrue("Glare without a clean view was replaced", result.image.get(48, 100)[1] >= 180.0)
+        } finally {
+            clean.release()
+            images.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
     fun testFusionDoesNotAddNoiseToFlatPrint() {
         val print = smoothTonePrint()
         val shifts = listOf(0.0 to 0.0, 0.9 to -0.45, -0.63 to 0.9, 0.27 to 0.72, -0.9 to -0.36)

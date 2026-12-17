@@ -387,10 +387,20 @@ object ConservativeFusion {
                     // mask was checked above, so it is always a sample.
                     val reference = (0 until count).firstOrNull { sampleIndices[it] == referenceIndex } ?: continue
                     // Registration coverage, not donor exclusion: a view
-                    // excluded for its own glare is judged by the spread.
+                    // excluded as a donor still shows how far the
+                    // reference is lifted. Any lift past the agreement
+                    // tolerance counts: where every view shows glare, the
+                    // spread stays small while the corrected area beside it
+                    // is far darker.
                     var covering = 0
-                    for (mask in maskRows) if (mask[column].toInt() != 0) covering++
-                    if (covering < MINIMUM_CLEAN_VIEWS + 1 || sampleLumas[reference] - sampleLumas[0] >= OUTLIER_SPREAD) {
+                    var darkest = sampleLumas[reference]
+                    maskRows.forEachIndexed { index, mask ->
+                        if (mask[column].toInt() != 0) {
+                            covering++
+                            darkest = minOf(darkest, lumaAt(imageRows[index], offset))
+                        }
+                    }
+                    if (covering < MINIMUM_CLEAN_VIEWS + 1 || sampleLumas[reference] - darkest > AGREEMENT_TOLERANCE) {
                         candidateRow[column] = 0xff.toByte()
                     }
                     val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
@@ -457,11 +467,7 @@ object ConservativeFusion {
             if (maskRows[index][column].toInt() and 0xff != 0 &&
                 (excludedDonorRows == null || excludedDonorRows[index][column].toInt() == 0)
             ) {
-                val source = imageRows[index]
-                val b = source[offset].toInt() and 0xff
-                val g = source[offset + 1].toInt() and 0xff
-                val r = source[offset + 2].toInt() and 0xff
-                val luma = (29 * b + 150 * g + 77 * r) shr 8
+                val luma = lumaAt(imageRows[index], offset)
                 var insertion = count
                 while (insertion > 0 && sampleLumas[insertion - 1] > luma) {
                     sampleLumas[insertion] = sampleLumas[insertion - 1]
@@ -474,6 +480,13 @@ object ConservativeFusion {
             }
         }
         return count
+    }
+
+    private fun lumaAt(row: ByteArray, offset: Int): Int {
+        val b = row[offset].toInt() and 0xff
+        val g = row[offset + 1].toInt() and 0xff
+        val r = row[offset + 2].toInt() and 0xff
+        return (29 * b + 150 * g + 77 * r) shr 8
     }
 
     private fun colorsAgree(
