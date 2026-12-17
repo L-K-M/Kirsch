@@ -503,7 +503,8 @@ class ImagingQualityTest : InstrumentationTestCase() {
             val heavy = attempts.getValue(2)
             Log.i("KirschQualityTest", "clipped_page_attempts=${attempts.values}")
             assertEquals("frame_too_blurred", heavy.getString("error"))
-            assertTrue("Detail was measured after all: $heavy", heavy.isNull("detail_ratio"))
+            assertTrue("Blur was rejected before registration: $heavy", heavy.has("matches"))
+            assertTrue("Detail was measured after all: $heavy", heavy.has("detail_ratio") && heavy.isNull("detail_ratio"))
             assertEquals(2, result.acceptedFrameCount)
         } finally {
             page.release()

@@ -40,6 +40,13 @@ object BurstRegistration {
     private const val NOISE_VARIANCE_RATIO = (13.0 / 32.0) / 36.0
     private const val MIN_RETAINED_VARIANCE = 0.10
     private const val MAXIMUM_RESIDUAL_PIXELS = 1.5
+    private const val MINIMUM_INLIER_RATIO = 0.35
+    // Lens distortion and a print that is not quite flat leave matches
+    // several pixels from any single homography, so the inlier ratio can
+    // fall below MINIMUM_INLIER_RATIO for views that line up once corrected.
+    // Between the two ratios, a view registers only when AlignmentRefinement
+    // measures it aligned on the pixels.
+    private const val MINIMUM_MEASURED_INLIER_RATIO = 0.15
 
     /**
      * Supplies further views, one at a time, when earlier ones fail
@@ -120,6 +127,7 @@ object BurstRegistration {
         val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
         val referenceGray = gray(reference)
         var detail: MatchedDetail? = null
+        var aligner: AlignmentRefinement? = null
         val referenceKeypoints = org.opencv.core.MatOfKeyPoint()
         val referenceDescriptors = Mat()
         val emptyMask = Mat()
@@ -131,6 +139,7 @@ object BurstRegistration {
             orb.detectAndCompute(referenceGray, emptyMask, referenceKeypoints, referenceDescriptors)
             require(referenceDescriptors.rows() >= MINIMUM_MATCHES) { "Reference frame has too few features for safe fusion" }
             val matchedDetail = MatchedDetail(referenceGray).also { detail = it }
+            val alignment = AlignmentRefinement(referenceGray).also { aligner = it }
             referenceGray.release()
             val referencePoints = referenceKeypoints.toArray()
             val reports = JSONArray()
@@ -139,7 +148,7 @@ object BurstRegistration {
                     rejected("frame_too_blurred")
                 } else {
                     registerOne(
-                        frame, reference, referencePoints, referenceDescriptors, orb, matcher, matchedDetail,
+                        frame, reference, referencePoints, referenceDescriptors, orb, matcher, matchedDetail, alignment,
                         lowScore = score < minimumUnmeasuredSharpness,
                     )
                 }
@@ -191,6 +200,7 @@ object BurstRegistration {
             throw error
         } finally {
             detail?.close()
+            aligner?.close()
             referenceGray.release()
             referenceDescriptors.release()
             referenceKeypoints.release()
@@ -216,6 +226,7 @@ object BurstRegistration {
         orb: ORB,
         matcher: DescriptorMatcher,
         detail: MatchedDetail,
+        aligner: AlignmentRefinement,
         lowScore: Boolean,
     ): RegisteredFrame {
         val temporary = mutableListOf<Mat>()
@@ -248,9 +259,10 @@ object BurstRegistration {
             val maskBytes = ByteArray(inlierMask.rows())
             inlierMask.get(0, 0, maskBytes)
             val inliers = maskBytes.indices.filter { maskBytes[it].toInt() != 0 }
-            if (inliers.size < MINIMUM_MATCHES || inliers.size < good.size * 0.35) {
+            if (inliers.size < MINIMUM_MATCHES || inliers.size < good.size * MINIMUM_MEASURED_INLIER_RATIO) {
                 return rejected("insufficient_inliers", good.size, inliers.size)
             }
+            val needsMeasuredAlignment = inliers.size < good.size * MINIMUM_INLIER_RATIO
             val sourceArray = sourcePoints.toArray()
             val destinationArray = destinationPoints.toArray()
             val inlierSources = inliers.map(sourceArray::get)
@@ -294,6 +306,8 @@ object BurstRegistration {
             if (Core.countNonZero(valid) < reference.total() * 0.5) {
                 return rejected("insufficient_overlap", good.size, inliers.size)
             }
+            // Blur is judged before alignment, so a blurred view does not
+            // pay for the correction passes.
             val detailRatio = detail.ratio(warped, valid)
             val blurred = if (detailRatio != null) detailRatio < MatchedDetail.MINIMUM_RATIO else lowScore
             if (blurred) {
@@ -301,12 +315,19 @@ object BurstRegistration {
                     it.report.put("detail_ratio", detailRatio ?: JSONObject.NULL)
                 }
             }
+            val alignment = aligner.refine(normalized, homography, warped, valid)
+            if (needsMeasuredAlignment && alignment.final?.aligned != true) {
+                return rejected("insufficient_inliers", good.size, inliers.size).also {
+                    it.report.put("alignment", alignment.toJson())
+                }
+            }
             accepted = true
             return RegisteredFrame(
                 warped, valid,
                 JSONObject().put("matches", good.size).put("inliers", inliers.size)
                     .put("mean_residual_px", meanResidual).put("observed_rgb_gain", gain)
-                    .put("detail_ratio", detailRatio ?: JSONObject.NULL),
+                    .put("detail_ratio", detailRatio ?: JSONObject.NULL)
+                    .put("alignment", alignment.toJson()),
                 accepted = true,
             )
         } finally {

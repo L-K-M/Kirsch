@@ -21,6 +21,50 @@ crash), **[S2]** significant (quality, performance or UX cost a user notices),
 
 ---
 
+## 2026-12-17 alignment follow-up
+
+In the fast 13:42 sweep, all but one view failed `insufficient_inliers`
+with inlier ratios of 7 to 31%. Optical flow showed 1 to 3 pixels of
+residual misalignment. Those acquisitions were deleted with the app, so
+this evidence is synthetic. It uses procedural prints at 3344 × 3072 with
+radial lens distortion (k1 of -0.04 and -0.06, normalised by the half
+diagonal), 3 to 5 px of motion blur, moving glare and sensor noise.
+
+- **Cause:** a homography is exact only for a flat print and an
+  undistorted lens. With distortion, the best homography left a median
+  true misalignment of 0.8 to 2.1 px inside the print, with a 95th
+  percentile of 2.2 to 6.7 px. Inlier ratios fell to between 0.31 and
+  0.62 because correct matches lie outside the 1.5 px threshold. A shear
+  from rolling shutter at constant speed is affine, so the homography
+  absorbs it.
+- **Correction:** registration now measures alignment on the warped
+  pixels. Pyramidal Lucas-Kanade tracks a grid of textured points at half
+  resolution, forward and back, on high-passed images so broad glare does
+  not bias it. Points near clipped pixels are skipped. The median
+  displacement of each 128 px cell becomes a smooth correction, applied
+  with the homography in one interpolation. It runs for up to three
+  passes and only when the measured 90th percentile drops. Views with an
+  inlier ratio between 0.15 and 0.35 now register when at least 40% of
+  the points track and the corrected 90th percentile is at most 1.5 px.
+  Views above 0.35 are never newly rejected.
+- **Evidence:** at k1 = -0.06, correction brought the true median to 0.05
+  to 0.09 px and the true 95th percentile to 0.37 to 0.86 px. That
+  includes a view with an inlier ratio of 0.31. After correction the
+  measured median was within 0.05 px of the true median. Before correction
+  it overestimated it by up to 0.5 px. Against a different print, about 2%
+  of the points tracked. A native regression with an inlier ratio of 0.20
+  used to be rejected. It now registers, and its measured 90th percentile
+  drops from 6.7 to 1.0 px. In another, the interior grey error against
+  the reference drops from 23.6 to 5.7. On the arm64 emulator a full-size
+  distorted view took about 200 ms, and an aligned view about 90 ms.
+- **Limits:** the real 13:42 views cannot be replayed. The earlier flow
+  check also found poor tracking in them, and its cause is unknown. At
+  k1 = -0.14, the corrected 90th percentile stayed between 1.55 and
+  1.66 px, so such views are still rejected. Phone timing is unverified.
+  This adds the flow residual alignment planned in `PLAN.md` section 3.3.
+  The published PhotoScan pipeline has a similar step, so the claim
+  charts for section 7 must include it.
+
 ## 2026-12-17 blur gate follow-up
 
 The 0.6 sharpness ratio from the previous section was applied before
