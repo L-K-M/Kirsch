@@ -51,8 +51,8 @@ class Camera2BurstController(
         /**
          * True while the measured speed blurs views at the current shutter
          * time, so the user should move more slowly. Reported on changes,
-         * and false again whenever a sweep stops. May be called from any
-         * thread.
+         * and false again whenever a sweep stops. Called on the camera
+         * thread, after which no true arrives for the stopped sweep.
          */
         fun onSweepMotion(tooFast: Boolean) {}
 
@@ -889,10 +889,6 @@ class Camera2BurstController(
             sweep.exposureNs,
             decision.validMotion,
         )
-        if (tooFast != sweep.reportedTooFast && !sweep.stopped) {
-            sweep.reportedTooFast = tooFast
-            listener.onSweepMotion(tooFast)
-        }
         if (decision.keep && !sweep.stopped) {
             cameraHandler.post {
                 if (imageGeneration != generation || sweepSession !== sweep || activePairer == null) {
@@ -917,9 +913,19 @@ class Camera2BurstController(
         )
         if (decision.complete && !sweep.stopped) {
             sweep.stopped = true
-            if (sweep.reportedTooFast) listener.onSweepMotion(false)
             val motion = sweep.motion.summary()
-            cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly, motion) }
+            cameraHandler.post {
+                listener.onSweepMotion(false)
+                finishSweep(sweep, decision.keptCount, decision.endedEarly, motion)
+            }
+        } else if (tooFast != sweep.reportedTooFast && !sweep.stopped) {
+            sweep.reportedTooFast = tooFast
+            // Reports and the clear when a sweep stops all run on the camera
+            // thread, so a raise cannot arrive after the clear, and the frame
+            // that completes a sweep does not raise the prompt only to clear it.
+            cameraHandler.post {
+                if (!tooFast || (sweepSession === sweep && !sweep.stopped)) listener.onSweepMotion(tooFast)
+            }
         }
     }
 
