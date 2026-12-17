@@ -114,6 +114,29 @@ class MainActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testFastSweepAsksToSlowDownUntilMotionSettles() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(0.2f, 1, FloatArray(4))
+            val overlay = field("overlay").get(activity) as SweepOverlayView
+            fun hint() = SweepOverlayView::class.java.getDeclaredField("sweepHint").apply { isAccessible = true }.get(overlay) as String
+            assertEquals(activity.getString(R.string.sweep_hint), hint())
+            activity.onSweepMotion(true)
+            assertEquals(activity.getString(R.string.sweep_slow_down), hint())
+            // Progress updates keep the prompt while the phone is too fast.
+            activity.onSweepProgress(0.3f, 2, FloatArray(4))
+            assertEquals(activity.getString(R.string.sweep_slow_down), hint())
+            activity.onSweepMotion(false)
+            assertEquals(activity.getString(R.string.sweep_hint), hint())
+            // A new capture starts without a stale prompt.
+            activity.onSweepMotion(true)
+            activity.onBusyChanged(false)
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(0.1f, 1, FloatArray(4))
+            assertEquals(activity.getString(R.string.sweep_hint), hint())
+        }
+    }
+
     fun testOlderCompletionCannotReplaceLatestPendingReview() {
         val result = readyScan()
         val capture = File(File(directory, result.manifest.parentFile!!.name).apply { mkdirs() }, "capture.json")

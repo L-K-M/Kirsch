@@ -77,6 +77,7 @@ class SweepOverlayView(context: Context) : View(context) {
     private var directions = FloatArray(4)
     private var framingHint: String = ""
     private var sweepHint: String = ""
+    private var sweepWarning = false
 
     // Measured motion arrives in bursts, so the drawn ring chases the
     // reported values with a short exponential ease instead of jumping.
@@ -98,7 +99,8 @@ class SweepOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun showSweeping(hint: String) {
+    /** [warning] draws the hint in bold, for a prompt that needs action. Colour alone would lose contrast over bright scenes. */
+    fun showSweeping(hint: String, warning: Boolean = false) {
         if (mode != Mode.SWEEPING) {
             progress = 0f
             directions = FloatArray(4)
@@ -109,6 +111,7 @@ class SweepOverlayView(context: Context) : View(context) {
         }
         mode = Mode.SWEEPING
         sweepHint = hint
+        sweepWarning = warning
         invalidate()
     }
 
@@ -179,7 +182,11 @@ class SweepOverlayView(context: Context) : View(context) {
         }
         val percent = "${(displayedProgress * 100).toInt()}%"
         canvas.drawText(percent, centerX, centerY + percentPaint.textSize / 3f, percentPaint)
+        hintPaint.isFakeBoldText = sweepWarning
+        hintShadow.isFakeBoldText = sweepWarning
         drawHint(canvas, sweepHint, centerY + radius + 34f * density)
+        hintPaint.isFakeBoldText = false
+        hintShadow.isFakeBoldText = false
 
         // A completed sweep (a genuinely covered one reports exactly 1)
         // gets a brief expanding-ring flourish while the frames persist.

@@ -48,6 +48,13 @@ class Camera2BurstController(
          */
         fun onSweepProgress(progress: Float, keptFrames: Int, directions: FloatArray) {}
 
+        /**
+         * True while the measured speed blurs views at the current shutter
+         * time, so the user should move more slowly. Reported on changes
+         * only. May be called from any thread.
+         */
+        fun onSweepMotion(tooFast: Boolean) {}
+
         /** Reports the active preview buffer size so the view can correct its aspect ratio. */
         fun onPreviewConfigured(width: Int, height: Int) {}
     }
@@ -64,6 +71,7 @@ class Camera2BurstController(
 
         // Accessed only by the image handler, like the analyzer.
         val motion = SweepMotion()
+        var reportedTooFast = false
 
         // Written by the camera callback from each result, read by the image handler.
         @Volatile
@@ -859,13 +867,17 @@ class Camera2BurstController(
             timestamp,
             measurement.trackingResponse,
         )
-        sweep.motion.observe(
+        val tooFast = sweep.motion.observe(
             measurement.shiftX * measurement.sensorPixelsPerAnalysisPixel,
             measurement.shiftY * measurement.sensorPixelsPerAnalysisPixel,
             timestamp,
             sweep.exposureNs,
             decision.validMotion,
         )
+        if (tooFast != sweep.reportedTooFast && !sweep.stopped) {
+            sweep.reportedTooFast = tooFast
+            listener.onSweepMotion(tooFast)
+        }
         if (decision.keep && !sweep.stopped) {
             cameraHandler.post {
                 if (imageGeneration != generation || sweepSession !== sweep || activePairer == null) {
@@ -890,6 +902,7 @@ class Camera2BurstController(
         )
         if (decision.complete && !sweep.stopped) {
             sweep.stopped = true
+            if (sweep.reportedTooFast) listener.onSweepMotion(false)
             val motion = sweep.motion.summary()
             cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly, motion) }
         }

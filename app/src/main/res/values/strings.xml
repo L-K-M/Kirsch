@@ -8,6 +8,7 @@
     <string name="framing_hint">Fill the frame with the photo,\nthen tap the shutter</string>
     <string name="sweep_hold_still">Hold still for the first photo</string>
     <string name="sweep_hint">Move the phone in slow circles\nuntil the ring is complete</string>
+    <string name="sweep_slow_down">Move more slowly\nso the photos stay sharp</string>
     <string name="shutter_description">Scan the photo</string>
     <string name="library_button">Scans</string>
     <string name="settings_button">Settings</string>

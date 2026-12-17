@@ -54,6 +54,8 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private lateinit var controller: Camera2BurstController
     private var resumed = false
     private var capturing = false
+    private var sweepTooFast = false
+    private var sweeping = false
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
@@ -159,6 +161,8 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             capturing = busy
+            sweepTooFast = false
+            sweeping = false
             shutterButton.isEnabled = !busy
             shutterButton.alpha = if (busy) 0.4f else 1f
             libraryButton.isEnabled = !busy
@@ -175,9 +179,29 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 return@runOnUiThread
             }
             if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.visibility = View.GONE
-            overlay.showSweeping(getString(R.string.sweep_hint))
+            sweeping = true
+            showSweepHint()
             overlay.setSweepProgress(progress, directions)
         }
+    }
+
+    override fun onSweepMotion(tooFast: Boolean) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed || !capturing) return@runOnUiThread
+            if (tooFast == sweepTooFast) return@runOnUiThread
+            sweepTooFast = tooFast
+            if (!sweeping) return@runOnUiThread
+            showSweepHint()
+            // The hint is drawn on the overlay canvas, so speak the prompt.
+            if (tooFast) overlay.announceForAccessibility(getString(R.string.sweep_slow_down).replace('\n', ' '))
+        }
+    }
+
+    private fun showSweepHint() {
+        overlay.showSweeping(
+            getString(if (sweepTooFast) R.string.sweep_slow_down else R.string.sweep_hint),
+            warning = sweepTooFast,
+        )
     }
 
     override fun onPreviewConfigured(width: Int, height: Int) {

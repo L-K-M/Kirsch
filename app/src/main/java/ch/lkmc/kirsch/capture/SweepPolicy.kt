@@ -17,8 +17,10 @@ import kotlin.math.min
  * Design constraint carried over from PLAN.md: progress and completion are
  * functions of camera motion only. Frames are gated on spacing and a
  * relative sharpness (stability) check — never on glare or highlight
- * content. The user guidance is fixed text, and no visual target is placed
- * at print corners or any other predetermined image position.
+ * content. The user guidance is fixed text, apart from a speed prompt driven
+ * only by camera motion and exposure time ([SweepMotion]), and no visual
+ * target is placed at print corners or any other predetermined image
+ * position.
  *
  * All coordinates are in the units of the caller's shift measurements
  * (analysis pixels); [frameWidth] must be in the same units.
