@@ -4,6 +4,7 @@ import kotlin.math.sqrt
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 
@@ -42,19 +43,29 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
         private const val MIN_RETAINED_VARIANCE = 0.10
     }
 
-    private val luma = Mat()
+    // Held for the whole registration, so the masks and the low-pass image
+    // are 8 bit: rounding by half a level does not matter against the
+    // threshold of 12.
+    private val referenceInRange = Mat()
     private val low = Mat()
     private val laplacianEnergy = Mat()
     private val noiseEnergy = Mat()
 
     init {
+        val luma = Mat()
+        val blurred = Mat()
         try {
             halfScale(referenceGray, luma)
-            Imgproc.GaussianBlur(luma, low, Size(0.0, 0.0), LOW_PASS_SIGMA)
+            Core.inRange(luma, Scalar(MINIMUM_LUMA), Scalar(MAXIMUM_LUMA), referenceInRange)
+            Imgproc.GaussianBlur(luma, blurred, Size(0.0, 0.0), LOW_PASS_SIGMA)
+            blurred.convertTo(low, CvType.CV_8U)
             energies(luma, laplacianEnergy, noiseEnergy)
         } catch (error: Throwable) {
             close()
             throw error
+        } finally {
+            luma.release()
+            blurred.release()
         }
     }
 
@@ -94,16 +105,16 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
         ).also(temporary::add)
         Imgproc.erode(mask, mask, kernel)
         val inRange = Mat().also(temporary::add)
-        for (image in listOf(luma, view)) {
-            Core.inRange(image, org.opencv.core.Scalar(MINIMUM_LUMA), org.opencv.core.Scalar(MAXIMUM_LUMA), inRange)
-            Core.bitwise_and(mask, inRange, mask)
-        }
+        Core.bitwise_and(mask, referenceInRange, mask)
+        Core.inRange(view, Scalar(MINIMUM_LUMA), Scalar(MAXIMUM_LUMA), inRange)
+        Core.bitwise_and(mask, inRange, mask)
         // Moving glare and shadows change the local brightness; blur does not.
         val viewLow = Mat().also(temporary::add)
+        val viewLowBytes = Mat().also(temporary::add)
         Imgproc.GaussianBlur(view, viewLow, Size(0.0, 0.0), LOW_PASS_SIGMA)
-        Core.absdiff(viewLow, low, viewLow)
-        Imgproc.threshold(viewLow, viewLow, MAXIMUM_LOW_PASS_DIFFERENCE, 255.0, Imgproc.THRESH_BINARY_INV)
-        viewLow.convertTo(inRange, CvType.CV_8U)
+        viewLow.convertTo(viewLowBytes, CvType.CV_8U)
+        Core.absdiff(viewLowBytes, low, viewLowBytes)
+        Imgproc.threshold(viewLowBytes, inRange, MAXIMUM_LOW_PASS_DIFFERENCE, 255.0, Imgproc.THRESH_BINARY_INV)
         Core.bitwise_and(mask, inRange, mask)
         return mask
     }
@@ -140,7 +151,7 @@ internal class MatchedDetail(referenceGray: Mat) : AutoCloseable {
     }
 
     override fun close() {
-        luma.release()
+        referenceInRange.release()
         low.release()
         laplacianEnergy.release()
         noiseEnergy.release()
