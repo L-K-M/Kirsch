@@ -63,6 +63,27 @@ class AlignmentRefinementTest : InstrumentationTestCase() {
         }
     }
 
+    fun testAlignedViewKeepsTheHomographyWarp() {
+        // Without lens distortion the homography already lines the view up,
+        // so no correction is fitted.
+        val print = texture(WIDTH, HEIGHT, 11)
+        val toView = viewHomography(140.0, -90.0, 2.0)
+        val view = distorted(warped(print, toView), noiseSeed = 3, strength = 0.0)
+        val toReference = toView.inv()
+        val referenceGray = gray(print)
+        val aligned = Mat()
+        val valid = Mat()
+        try {
+            val outcome = AlignmentRefinement(referenceGray).use { warpAndRefine(it, view, toReference, print.size(), aligned, valid) }
+            val measured = requireNotNull(outcome.homographyOnly) { "Alignment was not measurable" }
+            Log.i("KirschAlignmentTest", "aligned=${measured.toJson()}")
+            assertTrue("The homography did not line up: ${measured.toJson()}", measured.aligned && measured.p90Pixels!! <= 0.5)
+            assertNull("An aligned view was corrected: ${outcome.corrected?.toJson()}", outcome.corrected)
+        } finally {
+            listOf(print, toView, view, toReference, referenceGray, aligned, valid).forEach(Mat::release)
+        }
+    }
+
     fun testUnrelatedContentIsNotMeasuredAsAligned() {
         val reference = texture(WIDTH, HEIGHT, 11)
         val other = texture(WIDTH, HEIGHT, 12)

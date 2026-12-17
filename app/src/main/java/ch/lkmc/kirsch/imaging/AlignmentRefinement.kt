@@ -238,8 +238,11 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
 
     /**
      * A pass counts only when it keeps its share of tracked points and lowers
-     * the 90th-percentile residual on the points tracked in both passes, so a
-     * correction never wins by losing the points it misaligns.
+     * the 90th-percentile residual both on the points tracked in both passes
+     * and on all of its own points. The first keeps a correction from winning
+     * by losing the points it misaligns. The second keeps the reported
+     * measurement, which the inlier gate uses, from getting worse through
+     * points that only track after the correction.
      */
     private fun improves(next: Tracks, previous: Tracks): Boolean {
         if (next.points < MINIMUM_POINTS) return false
@@ -252,7 +255,10 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
         if (common.size < MINIMUM_POINTS) return false
         val nextP90 = Tracks.percentile(common.map(nextResiduals::getValue).sorted(), 0.9)
         val previousP90 = Tracks.percentile(common.map(previousResiduals::getValue).sorted(), 0.9)
-        return nextP90 < previousP90
+        if (nextP90 >= previousP90) return false
+        val nextOverall = next.measurement()?.p90Pixels ?: return false
+        val previousOverall = previous.measurement()?.p90Pixels ?: return false
+        return nextOverall < previousOverall
     }
 
     private fun measureWarp(sourceHalf: Mat, halfInverse: DoubleArray, field: Field?): Tracks {
