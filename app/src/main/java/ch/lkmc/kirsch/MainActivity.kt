@@ -163,13 +163,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             shutterButton.alpha = if (busy) 0.4f else 1f
             libraryButton.isEnabled = !busy
             settingsButton.isEnabled = !busy
-            if (!busy) overlay.showFraming(getString(R.string.framing_hint))
+            if (busy) overlay.hide() else overlay.showFraming(getString(R.string.framing_hint))
         }
     }
 
     override fun onSweepProgress(progress: Float, keptFrames: Int, directions: FloatArray) {
         runOnUiThread {
             if (isFinishing || isDestroyed || !capturing) return@runOnUiThread
+            if (keptFrames == 0) {
+                showStatus(getString(R.string.sweep_hold_still))
+                return@runOnUiThread
+            }
+            if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.visibility = View.GONE
             overlay.showSweeping(getString(R.string.sweep_hint))
             overlay.setSweepProgress(progress, directions)
         }

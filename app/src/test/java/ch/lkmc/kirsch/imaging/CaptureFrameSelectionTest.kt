@@ -5,6 +5,14 @@ import org.junit.Test
 
 class CaptureFrameSelectionTest {
     @Test
+    fun aSinglePatchScoreOutlierCannotPreventFullResolutionRegistration() {
+        val observations = listOf(250.0, 100.0, 95.0, 90.0, 85.0, 15.0).mapIndexed { index, score ->
+            CaptureFrameSelection.Observation(index * 10.0, 0.0, score)
+        }
+        assertEquals(listOf(0, 1, 2, 3, 4), CaptureFrameSelection.positions(6, 5, observations))
+    }
+
+    @Test
     fun retainsSharpestViewWithinDirectionalCoverageBudget() {
         val observations = listOf(
             CaptureFrameSelection.Observation(0.0, 0.0, 25.0),

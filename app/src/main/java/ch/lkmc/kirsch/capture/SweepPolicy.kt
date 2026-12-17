@@ -31,6 +31,7 @@ class SweepPolicy(
         // Phase-correlation response is normalized matching signal power.
         // Nearly featureless frames otherwise report arbitrary large shifts.
         const val MIN_TRACKING_RESPONSE = 0.1
+        const val SETTLED_SHARPNESS_GAIN = 1.5
     }
 
     data class Settings(
@@ -39,7 +40,7 @@ class SweepPolicy(
          * in each of the four directions before the sweep can complete.
          */
         val directionReachFraction: Double = 0.10,
-        /** A frame is kept only this far (fraction of frame width) from the last kept frame. */
+        /** Normal spacing between retained views, as a fraction of frame width. */
         val minKeepSpacingFraction: Double = 0.025,
         /** Fusion needs at least this many views before completion. */
         val minFrames: Int = 5,
@@ -86,6 +87,7 @@ class SweepPolicy(
     private val directionTarget = settings.directionReachFraction * frameWidth
     private val minSpacing = settings.minKeepSpacingFraction * frameWidth
     private var bestSharpness = 0.0
+    private var firstSharpness = 0.0
 
     // Reach of kept views along +x, +y, -x, -y relative to the first kept frame.
     private val reach = DoubleArray(4)
@@ -135,28 +137,25 @@ class SweepPolicy(
         if (!completed && keptCount < settings.maxFrames) {
             val spaced = keptCount == 0 ||
                 hypot(positionX - lastKeptX, positionY - lastKeptY) >= minSpacing
-            // Redundant views are skipped so the frame budget is spent on
-            // frames that extend coverage. An extension must be at least the
-            // keep spacing (sub-pixel creep spaced by sideways wiggle would
-            // otherwise burn the budget), and a direction stops counting
-            // once it reaches its target, so no motion pattern can consume
-            // the budget without making real coverage progress.
-            val extendsCoverage = keptCount < settings.minFrames ||
-                (positionX >= reach[0] + minSpacing && reach[0] < directionTarget) ||
-                (positionY >= reach[1] + minSpacing && reach[1] < directionTarget) ||
-                (-positionX >= reach[2] + minSpacing && reach[2] < directionTarget) ||
-                (-positionY >= reach[3] + minSpacing && reach[3] < directionTarget)
-            if (validMotion && validSharpness && spaced && extendsCoverage &&
-                (sharpEnough || keptCount == 0)
-            ) {
+            // The shutter tap can shake the first view. Spend at most one
+            // of the initial keeps on a much sharper view as the phone settles.
+            val settled = keptCount == 1 && sharpness > firstSharpness * SETTLED_SHARPNESS_GAIN
+            // A stop just beyond a target can be the sharpest view on that
+            // leg. Allow the final fraction of a spacing exactly once per
+            // direction. Each other extension must earn a full spacing.
+            val displacement = doubleArrayOf(positionX, positionY, -positionX, -positionY)
+            val extendsCoverage = reach.indices.any { index ->
+                reach[index] < directionTarget &&
+                    displacement[index] >= minOf(directionTarget, reach[index] + minSpacing)
+            }
+            val useful = settled || extendsCoverage || (spaced && keptCount < settings.minFrames)
+            if (validMotion && validSharpness && useful && (sharpEnough || keptCount == 0)) {
                 keep = true
+                if (keptCount == 0) firstSharpness = sharpness
                 keptCount += 1
                 lastKeptX = positionX
                 lastKeptY = positionY
-                reach[0] = maxOf(reach[0], positionX)
-                reach[1] = maxOf(reach[1], positionY)
-                reach[2] = maxOf(reach[2], -positionX)
-                reach[3] = maxOf(reach[3], -positionY)
+                for (index in reach.indices) reach[index] = maxOf(reach[index], displacement[index])
             }
         }
 

@@ -27,6 +27,48 @@ class ScanPipelineTest : InstrumentationTestCase() {
         check(OpenCVLoader.initLocal())
     }
 
+    fun testManualCropAndRotationPreserveFineColorDetail() {
+        val root = File(instrumentation.targetContext.cacheDir, "chroma-${UUID.randomUUID()}").apply { mkdirs() }
+        val source = Mat(96, 96, CvType.CV_8UC3)
+        val rotated = Mat()
+        try {
+            val row = ByteArray(96 * 3) { index ->
+                // Two nearly equal-luma colors. Subsampling erases the stripes.
+                val color = if (index / 3 % 2 == 0) intArrayOf(80, 120, 100) else intArrayOf(160, 104, 100)
+                color[index % 3].toByte()
+            }
+            repeat(source.rows()) { source.put(it, 0, row) }
+            val working = File(root, "working.png")
+            check(Imgcodecs.imwrite(working.absolutePath, source))
+            val manifest = File(root, "scan.json").apply {
+                writeText(JSONObject().put("state", "review").put("working_image_path", working.name)
+                    .put("preview_path", "original.jpg").put("derivatives", JSONArray()).toString())
+            }
+            val crop = DerivativeStore.createManualRectification(manifest, listOf(
+                Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0),
+            ))
+            assertColorDetail(crop.file, source)
+            val turn = DerivativeStore.createRotation(manifest)
+            Core.rotate(source, rotated, Core.ROTATE_90_CLOCKWISE)
+            assertColorDetail(turn.file, rotated)
+        } finally {
+            source.release()
+            rotated.release()
+            root.deleteRecursively()
+        }
+    }
+
+    private fun assertColorDetail(jpeg: File, expected: Mat) {
+        val decoded = Imgcodecs.imread(jpeg.absolutePath)
+        try {
+            val error = Core.norm(expected, decoded, Core.NORM_L1) / (expected.total() * 3)
+            android.util.Log.i("KirschQualityTest", "chroma_detail rgb_mae=$error")
+            assertTrue("Fine color detail lost during JPEG export: $error", error < 4.0)
+        } finally {
+            decoded.release()
+        }
+    }
+
     fun testFullFrameRectificationKeepsEveryPixel() {
         val source = Mat(64, 96, CvType.CV_8UC3, Scalar(30.0, 90.0, 140.0))
         val output = PrintGeometry.rectify(source, PrintGeometry.fullFrame(source))

@@ -5,6 +5,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.min
+import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Size
@@ -52,7 +53,13 @@ object ConservativeFusion {
 
     private const val COLOR_AGREEMENT_TOLERANCE = 16
     private const val MINIMUM_CLEAN_VIEWS = 2
-    private const val HIGHLIGHT_SUPPORT_DIAMETER = 7
+    private const val HIGHLIGHT_SUPPORT_DIAMETER = 11
+    private const val HIGHLIGHT_FRINGE_RADIUS = 24
+    private const val MINIMUM_HIGHLIGHT_DENSITY = 0.70
+    private const val DETAIL_DIAMETER = 7
+    private const val DETAIL_CONTRAST = 7
+    private const val DETAIL_AGREEMENT_TOLERANCE = 2
+    private const val UNRESTRICTED_CELL = -1
 
     /**
      * Anchors on a sample and returns the run of samples that agree with it.
@@ -120,6 +127,7 @@ object ConservativeFusion {
         val confidence = Mat()
         val failure = Mat()
         val supportedHighlights = Mat()
+        val details = Mat()
         // After the highlight mask is complete, rows are independent, so
         // splitting the row range across workers is a pure speedup: the output
         // is byte-identical to the sequential order. Mat.get/put on disjoint
@@ -131,9 +139,11 @@ object ConservativeFusion {
             confidence.create(height, width, CvType.CV_8UC1)
             failure.create(height, width, CvType.CV_8UC1)
             supportedHighlights.create(height, width, CvType.CV_8UC1)
-            findSupportedHighlights(images, masks, referenceIndex, supportedHighlights)
+            val donors = GlareDonors(images, masks, referenceIndex)
+            findSupportedHighlights(images, masks, referenceIndex, donors, supportedHighlights)
+            findDetail(images[referenceIndex], details)
             if (workers <= 1) {
-                fuseRows(images, masks, supportedHighlights, referenceIndex, 0, height, width, confidenceDivisor, output, confidence, failure)
+                fuseRows(images, masks, donors, supportedHighlights, details, referenceIndex, 0, height, width, confidenceDivisor, output, confidence, failure)
             } else {
                 val executor = Executors.newFixedThreadPool(workers)
                 try {
@@ -145,7 +155,7 @@ object ConservativeFusion {
                             null
                         } else {
                             executor.submit {
-                                fuseRows(images, masks, supportedHighlights, referenceIndex, rowStart, rowEnd, width, confidenceDivisor, output, confidence, failure)
+                                fuseRows(images, masks, donors, supportedHighlights, details, referenceIndex, rowStart, rowEnd, width, confidenceDivisor, output, confidence, failure)
                             }
                         }
                     }
@@ -188,10 +198,64 @@ object ConservativeFusion {
             throw error
         } finally {
             supportedHighlights.release()
+            details.release()
         }
     }
 
-    private fun findSupportedHighlights(images: List<Mat>, masks: List<Mat>, referenceIndex: Int, highlights: Mat) {
+    // Even a one-pixel shift can erase a faint line while every sample
+    // passes the flat-area noise tolerance. Protect a neighborhood on both
+    // sides of the line, including color edges with little luma change.
+    private fun findDetail(reference: Mat, details: Mat) {
+        val diameter = DETAIL_DIAMETER.toDouble()
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(diameter, diameter))
+        val plane = Mat()
+        try {
+            for (channel in 0..2) {
+                Core.extractChannel(reference, plane, channel)
+                Imgproc.morphologyEx(plane, plane, Imgproc.MORPH_GRADIENT, kernel)
+                if (channel == 0) plane.copyTo(details) else Core.max(details, plane, details)
+            }
+        } finally {
+            kernel.release()
+            plane.release()
+        }
+    }
+
+    // A single dark sample (such as a shadow) must neither authorize a
+    // replacement nor hide a pair of agreeing observations above it.
+    private fun cleanAnchor(
+        imageRows: List<ByteArray>, offset: Int, indices: IntArray, lumas: IntArray,
+        count: Int, referenceIndex: Int,
+    ): Int {
+        if (count < MINIMUM_CLEAN_VIEWS + 1) return -1
+        val reference = imageRows[referenceIndex]
+        val referenceLuma = lumas[(0 until count).first { indices[it] == referenceIndex }]
+        for (candidate in 0 until count) {
+            if (referenceLuma - lumas[candidate] <= AGREEMENT_TOLERANCE) break
+            val anchor = imageRows[indices[candidate]]
+            var liftedChannels = 0
+            var darkerChannel = false
+            for (channel in 0..2) {
+                val lift = (reference[offset + channel].toInt() and 0xff) - (anchor[offset + channel].toInt() and 0xff)
+                if (lift >= AGREEMENT_TOLERANCE) liftedChannels++
+                if (lift < -COLOR_AGREEMENT_TOLERANCE) darkerChannel = true
+            }
+            if (darkerChannel || liftedChannels < 2) continue
+            var agreeing = 1
+            for (other in candidate + 1 until count) {
+                if (lumas[other] - lumas[candidate] > AGREEMENT_TOLERANCE ||
+                    referenceLuma - lumas[other] <= AGREEMENT_TOLERANCE
+                ) break
+                if (colorsAgree(imageRows[indices[other]], anchor, offset)) agreeing++
+                if (agreeing >= MINIMUM_CLEAN_VIEWS) return candidate
+            }
+        }
+        return -1
+    }
+
+    private fun findSupportedHighlights(
+        images: List<Mat>, masks: List<Mat>, referenceIndex: Int, donors: GlareDonors, highlights: Mat,
+    ) {
         val width = highlights.cols()
         val imageRows = images.map { ByteArray(width * 3) }
         val maskRows = masks.map { ByteArray(width) }
@@ -207,49 +271,52 @@ object ConservativeFusion {
                 highlightRow[column] = 0
                 if (maskRows[referenceIndex][column].toInt() and 0xff == 0) continue
                 val offset = column * 3
-                val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas)
-                val selection = select(sampleLumas, count)
-                val anchor = imageRows[sampleIndices[selection.anchor]]
-                val reference = imageRows[referenceIndex]
-                val referenceLuma = sampleLumas[(0 until count).first { sampleIndices[it] == referenceIndex }]
-                if (referenceLuma - sampleLumas[selection.anchor] < OUTLIER_SPREAD) continue
-                var liftedChannels = 0
-                var darkerChannel = false
-                for (channel in 0..2) {
-                    val lift = (reference[offset + channel].toInt() and 0xff) - (anchor[offset + channel].toInt() and 0xff)
-                    if (lift >= AGREEMENT_TOLERANCE) liftedChannels++
-                    if (lift < -COLOR_AGREEMENT_TOLERANCE) darkerChannel = true
-                }
-                if (darkerChannel || liftedChannels < 2) continue
-                val cleanViews = (selection.first until selection.lastExclusive).count {
-                    sampleIndices[it] != referenceIndex && colorsAgree(imageRows[sampleIndices[it]], anchor, offset)
-                }
-                if (cleanViews >= MINIMUM_CLEAN_VIEWS) highlightRow[column] = 0xff.toByte()
+                val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donors, donors.cell(column, row))
+                val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
+                if (anchor < 0) continue
+                val reference = (0 until count).first { sampleIndices[it] == referenceIndex }
+                highlightRow[column] = (sampleLumas[reference] - sampleLumas[anchor]).toByte()
             }
             highlights.put(row, 0, highlightRow)
         }
-        // Small residual warps move letters and halftone dots too. Require a
-        // coherent highlight region before replacing the unwarped reference;
-        // opening removes thin edge/dot candidates while restoring supported
-        // highlight boundaries. A lone darker observation is insufficient.
-        val kernel = Imgproc.getStructuringElement(
-            Imgproc.MORPH_RECT, Size(HIGHLIGHT_SUPPORT_DIAMETER.toDouble(), HIGHLIGHT_SUPPORT_DIAMETER.toDouble()),
-        )
+        // Requiring a completely solid patch loses reflections crossing
+        // white print detail or gaps in registration. Seek a dense core,
+        // then admit only pixels that independently passed the color and
+        // two-view tests. Thin displaced edges cannot form a core alone.
+        val diameter = HIGHLIGHT_SUPPORT_DIAMETER.toDouble()
+        val size = Size(diameter, diameter)
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, size)
+        val fringeDiameter = 2.0 * HIGHLIGHT_FRINGE_RADIUS + 1
+        val fringe = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(fringeDiameter, fringeDiameter))
+        val support = Mat()
         try {
-            Imgproc.morphologyEx(highlights, highlights, Imgproc.MORPH_OPEN, kernel)
+            fun retainSupported(minimumLift: Int, expansion: Mat) {
+                Imgproc.threshold(highlights, support, minimumLift - 1.0, 255.0, Imgproc.THRESH_BINARY)
+                Imgproc.blur(support, support, size)
+                Imgproc.threshold(support, support, 255.0 * MINIMUM_HIGHLIGHT_DENSITY, 255.0, Imgproc.THRESH_BINARY)
+                Imgproc.dilate(support, support, expansion)
+                Core.bitwise_and(highlights, support, highlights)
+            }
+
+            // Only a strong reflection authorizes correction. Its fading
+            // fringe must still have its own local, multi-view support.
+            retainSupported(OUTLIER_SPREAD, fringe)
+            retainSupported(AGREEMENT_TOLERANCE + 1, kernel)
         } finally {
+            support.release()
+            fringe.release()
             kernel.release()
         }
     }
 
     private fun collectSamples(
         imageRows: List<ByteArray>, maskRows: List<ByteArray>, column: Int,
-        sampleIndices: IntArray, sampleLumas: IntArray,
+        sampleIndices: IntArray, sampleLumas: IntArray, donors: GlareDonors, donorCell: Int,
     ): Int {
         val offset = column * 3
         var count = 0
         imageRows.indices.forEach { index ->
-            if (maskRows[index][column].toInt() and 0xff != 0) {
+            if (maskRows[index][column].toInt() and 0xff != 0 && (donorCell == UNRESTRICTED_CELL || donors.allows(index, donorCell))) {
                 val source = imageRows[index]
                 val b = source[offset].toInt() and 0xff
                 val g = source[offset + 1].toInt() and 0xff
@@ -269,15 +336,19 @@ object ConservativeFusion {
         return count
     }
 
-    private fun colorsAgree(source: ByteArray, anchor: ByteArray, offset: Int): Boolean =
+    private fun colorsAgree(
+        source: ByteArray, anchor: ByteArray, offset: Int, tolerance: Int = COLOR_AGREEMENT_TOLERANCE,
+    ): Boolean =
         (0..2).all { channel ->
-            abs((source[offset + channel].toInt() and 0xff) - (anchor[offset + channel].toInt() and 0xff)) <= COLOR_AGREEMENT_TOLERANCE
+            abs((source[offset + channel].toInt() and 0xff) - (anchor[offset + channel].toInt() and 0xff)) <= tolerance
         }
 
     private fun fuseRows(
         images: List<Mat>,
         masks: List<Mat>,
+        donors: GlareDonors,
         supportedHighlights: Mat,
+        details: Mat,
         referenceIndex: Int,
         rowStart: Int,
         rowEnd: Int,
@@ -292,6 +363,7 @@ object ConservativeFusion {
         val outputRow = ByteArray(width * 3)
         val confidenceRow = ByteArray(width)
         val failureRow = ByteArray(width)
+        val detailRow = ByteArray(width)
         val highlightRow = ByteArray(width)
         val sampleIndices = IntArray(images.size)
         val sampleLumas = IntArray(images.size)
@@ -301,16 +373,23 @@ object ConservativeFusion {
                 masks[index].get(row, 0, maskRows[index])
             }
             supportedHighlights.get(row, 0, highlightRow)
+            details.get(row, 0, detailRow)
             for (column in 0 until width) {
                 val sourceOffset = column * 3
-                val validCount = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas)
+                val supportedLift = highlightRow[column].toInt() and 0xff
+                val donorCell = if (supportedLift > 0) donors.cell(column, row) else UNRESTRICTED_CELL
+                val validCount = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donors, donorCell)
                 var allSaturated = validCount > 0
                 for (index in 0 until validCount) allSaturated = allSaturated && sampleLumas[index] >= 250
                 val referencePosition = (0 until validCount).firstOrNull { sampleIndices[it] == referenceIndex }
-                val selection = if (referencePosition != null && highlightRow[column].toInt() and 0xff == 0) {
-                    agreeingRun(sampleLumas, validCount, referencePosition, AGREEMENT_TOLERANCE)
-                } else {
-                    select(sampleLumas, validCount)
+                val clean = if (supportedLift > 0 && referencePosition != null) {
+                    cleanAnchor(imageRows, sourceOffset, sampleIndices, sampleLumas, validCount, referenceIndex)
+                } else -1
+                val lift = if (clean >= 0) supportedLift else 0
+                val selection = when {
+                    referencePosition == null -> select(sampleLumas, validCount)
+                    clean >= 0 -> agreeingRun(sampleLumas, validCount, clean, AGREEMENT_TOLERANCE)
+                    else -> agreeingRun(sampleLumas, validCount, referencePosition, AGREEMENT_TOLERANCE)
                 }
                 var contributors = 0
                 if (selection.size == 0) {
@@ -327,12 +406,15 @@ object ConservativeFusion {
                     val colorAnchor = imageRows[
                         if (referenceSelected) referenceIndex else sampleIndices[selection.anchor]
                     ]
+                    val tolerance = if (referenceSelected && (detailRow[column].toInt() and 0xff) >= DETAIL_CONTRAST) {
+                        DETAIL_AGREEMENT_TOLERANCE
+                    } else COLOR_AGREEMENT_TOLERANCE
                     var sumB = 0
                     var sumG = 0
                     var sumR = 0
                     for (position in selection.first until selection.lastExclusive) {
                         val source = imageRows[sampleIndices[position]]
-                        if (!colorsAgree(source, colorAnchor, sourceOffset)) continue
+                        if (!colorsAgree(source, colorAnchor, sourceOffset, tolerance)) continue
                         contributors++
                         sumB += source[sourceOffset].toInt() and 0xff
                         sumG += source[sourceOffset + 1].toInt() and 0xff
@@ -342,6 +424,19 @@ object ConservativeFusion {
                     outputRow[sourceOffset] = ((sumB + rounding) / contributors).toByte()
                     outputRow[sourceOffset + 1] = ((sumG + rounding) / contributors).toByte()
                     outputRow[sourceOffset + 2] = ((sumR + rounding) / contributors).toByte()
+                    if (lift in 1 until OUTLIER_SPREAD) {
+                        // Fade out the reference's share of a normal average
+                        // as glare strengthens. A hard switch leaves a bright
+                        // outline at the recovery threshold.
+                        val weight = OUTLIER_SPREAD - lift
+                        val divisor = (OUTLIER_SPREAD - AGREEMENT_TOLERANCE) * (contributors + 1)
+                        for (channel in sourceOffset..sourceOffset + 2) {
+                            val recovered = outputRow[channel].toInt() and 0xff
+                            val original = imageRows[referenceIndex][channel].toInt() and 0xff
+                            outputRow[channel] = ((recovered * (divisor - weight) + original * weight + divisor / 2) / divisor).toByte()
+                        }
+                        contributors++
+                    }
                 }
                 confidenceRow[column] = minOf(255, contributors * 255 / confidenceDivisor).toByte()
                 failureRow[column] = if (validCount < 3 || contributors < 2 || allSaturated) 0xff.toByte() else 0
