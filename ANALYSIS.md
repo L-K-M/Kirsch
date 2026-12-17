@@ -21,6 +21,43 @@ crash), **[S2]** significant (quality, performance or UX cost a user notices),
 
 ---
 
+## 2026-12-17 single-photo fallback follow-up
+
+Three of four GRL-AL10 sweeps captured on 2026-12-17, and one of two on
+2026-10-04, saved one photo with "Glare removal could not combine the views".
+Their processing reports and acquisitions were read from the phone and
+replayed privately; photo bytes and the replay harness stay out of the
+repository.
+
+- **Cause:** processing loaded five of the 8 to 14 kept views and never
+  tried the others. When three of the five failed registration, it fell back
+  even though other views passed the same gates. Rejections were mostly
+  `insufficient_inliers` and `frame_too_blurred`. This phone lacks
+  `MANUAL_SENSOR`, so sweeps used the locked AE shutter of 25 to 30 ms.
+- **Correction:** rejected views are replaced by other captured views until
+  the five-view budget is met or every view was tried. The next view is the
+  one farthest from the views that registered, preferring views the sweep
+  scored as sharp. Every view passes the unchanged sharpness and geometry
+  gates. Rejected views no longer hold full-resolution placeholder images,
+  so memory stays bounded by registered views. Rejection reports now
+  include the inlier count.
+- **Evidence:** a pipeline regression failed before the correction. Replaying
+  six real acquisitions through the app pipeline on an API 31 arm64 emulator
+  fused five of six, compared with two of six before. Inside the detected
+  print, no fused pixel differed from the reference by more than 16 code
+  values in four compared captures, and strong-edge gradients stayed within
+  1.5% of the reference. Emulator processing took 4.2 to 8.0 seconds per
+  fused capture across two runs; phone timing is unverified.
+
+One fast sweep still falls back: only one of its other 13 views passes
+registration. Optical-flow checks on the print show 1 to 3 pixel residual
+misalignment with poor tracking in those views, so the gate is not loosened
+here. A single radial distortion term removes part of that residual. The
+inlier ratio itself also reflects coarse ORB keypoint localization, so a
+direct alignment measurement is a candidate replacement that needs its own
+evidence. Capture warnings, including low light, are recorded but not shown,
+and the low-light warning only applies to manual-sensor cameras.
+
 ## 2026-10-04 exported-capture follow-up
 
 A user-provided screenshot and acquisition ZIP exposed three remaining

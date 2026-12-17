@@ -147,6 +147,73 @@ class ScanPipelineTest : InstrumentationTestCase() {
         }
     }
 
+    fun testRejectedFirstViewsAreReplacedByOtherCapturedViews() {
+        // Field sweeps on 2026-12-17 kept nine to fourteen views, but only the
+        // five loaded first were ever registered. When three of those failed,
+        // glare removal fell back to one photo although other views would
+        // have registered.
+        val context = instrumentation.targetContext
+        val captureId = "capture-test-${UUID.randomUUID()}"
+        val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+        val processor = ScanProcessor(context)
+        val product = File(processor.scanRoot(), captureId)
+        val random = java.util.Random(61)
+        val texture = Mat(360, 360, CvType.CV_8UC3).also { image ->
+            val pixels = ByteArray(360 * 360 * 3)
+            for (offset in pixels.indices step 3) {
+                val value = (40 + random.nextInt(170)).toByte()
+                pixels[offset] = value
+                pixels[offset + 1] = value
+                pixels[offset + 2] = value
+            }
+            image.put(0, 0, pixels)
+        }
+        // Without sweep measurements, views 0, 2, 4, 6 and 8 are loaded first.
+        // Views 2, 6 and 8 hold no detail; the others show the same print
+        // from slightly different positions.
+        val offsets = mapOf(0 to (20 to 20), 1 to (26 to 17), 3 to (15 to 24), 4 to (23 to 25), 5 to (16 to 14), 7 to (25 to 22))
+        try {
+            val records = JSONArray()
+            for (index in 0 until 9) {
+                val view = offsets[index]?.let { (x, y) -> texture.submat(y, y + 320, x, x + 320).clone() }
+                    ?: Mat(320, 320, CvType.CV_8UC3, Scalar.all(128.0))
+                val yuv = Mat()
+                try {
+                    Imgproc.cvtColor(view, yuv, Imgproc.COLOR_BGR2YUV_I420)
+                    val bytes = ByteArray((yuv.total() * yuv.elemSize()).toInt())
+                    yuv.get(0, 0, bytes)
+                    val payload = File(capture, "frame-$index.i420").apply { writeBytes(bytes) }
+                    records.put(JSONObject().put("frame_index", index).put("width", 320).put("height", 320)
+                        .put("files", JSONArray().put(record(payload, "i420"))))
+                } finally {
+                    view.release()
+                    yuv.release()
+                }
+            }
+            val manifest = File(capture, "capture.json").apply {
+                writeText(JSONObject().put("capture_id", captureId).put("status", "accepted").put("mode", "yuv-420-888")
+                    .put("frames", records).toString())
+            }
+
+            val result = processor.process(manifest)
+
+            assertTrue("Glare removal fell back to one photo", result.usedFusion)
+            val report = JSONObject(File(product, "processing-report.json").readText())
+            val attempts = report.getJSONArray("registration").let { array -> (0 until array.length()).map(array::getJSONObject) }
+            val attempted = attempts.map { it.optInt("frame", -1) }
+            assertEquals("A view was tried twice", attempted.distinct(), attempted)
+            val registered = attempts.filter { !it.has("error") }.map { it.getInt("frame") }
+            assertEquals(5, registered.size)
+            assertTrue(registered.all { it in offsets })
+            assertTrue(attempts.filter { it.optInt("frame", -1) in listOf(2, 6, 8) }.all { it.has("error") })
+            assertTrue(attempts.filter { it.optBoolean("substitute") }.all { it.optInt("frame", -1) in listOf(1, 3, 5, 7) })
+        } finally {
+            texture.release()
+            capture.deleteRecursively()
+            product.deleteRecursively()
+        }
+    }
+
     private fun assertSingleFramePipeline(captureQuarterTurns: Int?) {
         val context = instrumentation.targetContext
         val captureId = "capture-test-${UUID.randomUUID()}"

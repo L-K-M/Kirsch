@@ -32,10 +32,33 @@ object BurstRegistration {
     private const val MIN_RETAINED_VARIANCE = 0.10
     private const val MAXIMUM_RESIDUAL_PIXELS = 1.5
 
+    /**
+     * Supplies further views, one at a time, when earlier ones fail
+     * registration. [next] receives the frame indices that have registered so
+     * far and returns null when no views remain. Registration owns and
+     * releases each returned image.
+     */
+    fun interface ViewSource {
+        fun next(acceptedFrames: List<Int>): CaptureFrameLoader.LoadedFrame?
+    }
+
+    /**
+     * Thrown by a [ViewSource] that could not load frame [frameIndex]. The
+     * source has already moved past that view, so the search continues.
+     */
+    class UnreadableViewException(val frameIndex: Int, cause: Exception) :
+        Exception("Frame $frameIndex could not be loaded: ${cause.message ?: cause.javaClass.simpleName}", cause)
+
+    /**
+     * [aligned] and [validMasks] hold registered views only. Rejected views
+     * appear in [report] alone, so trying further views keeps no
+     * full-resolution image for a view that failed.
+     */
     data class Result(
         val aligned: List<Mat>,
         val validMasks: List<Mat>,
         val report: JSONArray,
+        /** Position of the reference within [aligned]. */
         val referenceIndex: Int,
         val acceptedFrameCount: Int,
     )
@@ -52,17 +75,37 @@ object BurstRegistration {
         return Assessment(frames.map { sharpness(it.bgr) })
     }
 
-    /** Consumes the input Mats, including on failure, to bound full-resolution native memory. */
-    internal fun register(frames: List<CaptureFrameLoader.LoadedFrame>, assessment: Assessment? = null): Result = try {
-        registerFrames(frames, assessment ?: assess(frames))
+    /**
+     * Consumes the input Mats, including on failure, to bound full-resolution native memory.
+     *
+     * A sweep usually holds more views than fit in memory at once. When fewer
+     * than [frames].size views register, views from [substitutes] are tried
+     * until that many have registered or none remain, so a few rejected views
+     * do not discard the whole sweep. Substitutes pass the same sharpness and
+     * geometry gates. A view the source reports as unreadable is recorded and
+     * skipped. Any other exception from the source ends the search, keeping
+     * the views already registered; errors such as running out of memory
+     * still fail registration.
+     */
+    internal fun register(
+        frames: List<CaptureFrameLoader.LoadedFrame>,
+        assessment: Assessment? = null,
+        substitutes: ViewSource? = null,
+    ): Result = try {
+        registerFrames(frames, assessment ?: assess(frames), substitutes)
     } finally {
         frames.forEach { it.bgr.release() }
     }
 
-    private fun registerFrames(frames: List<CaptureFrameLoader.LoadedFrame>, assessment: Assessment): Result {
+    private fun registerFrames(
+        frames: List<CaptureFrameLoader.LoadedFrame>,
+        assessment: Assessment,
+        substitutes: ViewSource?,
+    ): Result {
         val scores = assessment.scores
         val referenceIndex = assessment.referenceIndex
         val reference = frames[referenceIndex].bgr
+        val minimumSharpness = scores[referenceIndex] * MINIMUM_SHARPNESS_RATIO
         val orb = ORB.create(8_000)
         val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
         val referenceGray = gray(reference)
@@ -71,33 +114,62 @@ object BurstRegistration {
         val emptyMask = Mat()
         val aligned = ArrayList<Mat>(frames.size)
         val masks = ArrayList<Mat>(frames.size)
+        val acceptedFrames = ArrayList<Int>(frames.size)
+        var alignedReferenceIndex = -1
         try {
             orb.detectAndCompute(referenceGray, emptyMask, referenceKeypoints, referenceDescriptors)
             require(referenceDescriptors.rows() >= MINIMUM_MATCHES) { "Reference frame has too few features for safe fusion" }
             referenceGray.release()
             val referencePoints = referenceKeypoints.toArray()
             val reports = JSONArray()
-            var accepted = 0
-            frames.forEachIndexed { index, frame ->
-                if (index == referenceIndex) {
-                    aligned += reference.clone()
-                    masks += Mat(reference.rows(), reference.cols(), CvType.CV_8UC1, Scalar(255.0))
-                    reports.put(JSONObject().put("frame", frame.index).put("reference", true).put("sharpness", scores[index]))
-                    accepted++
-                    return@forEachIndexed
-                }
-                val registration = if (scores[index] < scores[referenceIndex] * MINIMUM_SHARPNESS_RATIO) {
-                    rejected(reference.size(), "frame_too_blurred")
+            fun attempt(frame: CaptureFrameLoader.LoadedFrame, score: Double): JSONObject {
+                val registration = if (score < minimumSharpness) {
+                    rejected("frame_too_blurred")
                 } else {
                     registerOne(frame, reference, referencePoints, referenceDescriptors, orb, matcher)
                 }
-                aligned += registration.image
-                masks += registration.mask
-                reports.put(registration.report.put("frame", frame.index).put("sharpness", scores[index]))
-                if (registration.accepted) accepted++
+                if (registration.accepted) {
+                    aligned += requireNotNull(registration.image)
+                    masks += requireNotNull(registration.mask)
+                    acceptedFrames += frame.index
+                }
+                return registration.report.put("frame", frame.index).put("sharpness", score)
+            }
+            frames.forEachIndexed { index, frame ->
+                if (index == referenceIndex) {
+                    alignedReferenceIndex = aligned.size
+                    aligned += reference.clone()
+                    masks += Mat(reference.rows(), reference.cols(), CvType.CV_8UC1, Scalar(255.0))
+                    acceptedFrames += frame.index
+                    reports.put(JSONObject().put("frame", frame.index).put("reference", true).put("sharpness", scores[index]))
+                    return@forEachIndexed
+                }
+                reports.put(attempt(frame, scores[index]))
                 frame.bgr.release()
             }
-            return Result(aligned, masks, reports, referenceIndex, accepted)
+            while (substitutes != null && acceptedFrames.size < frames.size) {
+                val frame = try {
+                    substitutes.next(acceptedFrames.toList())
+                } catch (error: UnreadableViewException) {
+                    reports.put(
+                        JSONObject().put("frame", error.frameIndex).put("substitute", true)
+                            .put("error", "substitute_unreadable").put("detail", error.message),
+                    )
+                    continue
+                } catch (error: Exception) {
+                    reports.put(
+                        JSONObject().put("substitute", true).put("error", "substitute_source_failed")
+                            .put("detail", error.message ?: error.javaClass.simpleName),
+                    )
+                    null
+                } ?: break
+                try {
+                    reports.put(attempt(frame, sharpness(frame.bgr)).put("substitute", true))
+                } finally {
+                    frame.bgr.release()
+                }
+            }
+            return Result(aligned, masks, reports, alignedReferenceIndex, acceptedFrames.size)
         } catch (error: Throwable) {
             aligned.forEach(Mat::release)
             masks.forEach(Mat::release)
@@ -112,9 +184,10 @@ object BurstRegistration {
         }
     }
 
-    private data class RegisteredFrame(
-        val image: Mat,
-        val mask: Mat,
+    /** [image] and [mask] are present exactly when [accepted]. */
+    private class RegisteredFrame(
+        val image: Mat?,
+        val mask: Mat?,
         val report: JSONObject,
         val accepted: Boolean,
     )
@@ -137,7 +210,7 @@ object BurstRegistration {
             val keypoints = org.opencv.core.MatOfKeyPoint().also(temporary::add)
             val descriptors = Mat().also(temporary::add)
             orb.detectAndCompute(gray, Mat().also(temporary::add), keypoints, descriptors)
-            if (descriptors.rows() < MINIMUM_MATCHES) return rejected(reference.size(), "insufficient_features")
+            if (descriptors.rows() < MINIMUM_MATCHES) return rejected("insufficient_features")
             matcher.knnMatch(descriptors, referenceDescriptors, pairs, 2)
             val good = pairs.mapNotNull { pair ->
                 val matches = pair.toArray()
@@ -145,7 +218,7 @@ object BurstRegistration {
                     matches.size >= 2 && it.distance < 0.75f * matches[1].distance
                 }
             }.distinctBy { it.trainIdx }
-            if (good.size < MINIMUM_MATCHES) return rejected(reference.size(), "insufficient_matches", good.size)
+            if (good.size < MINIMUM_MATCHES) return rejected("insufficient_matches", good.size)
             val framePoints = keypoints.toArray()
             val sourcePoints = MatOfPoint2f(*good.map { framePoints[it.queryIdx].pt }.toTypedArray()).also(temporary::add)
             val destinationPoints = MatOfPoint2f(*good.map { referencePoints[it.trainIdx].pt }.toTypedArray()).also(temporary::add)
@@ -153,19 +226,19 @@ object BurstRegistration {
             val homography = Calib3d.findHomography(
                 sourcePoints, destinationPoints, Calib3d.USAC_MAGSAC, MAXIMUM_RESIDUAL_PIXELS, inlierMask,
             ).also(temporary::add)
-            if (homography.empty()) return rejected(reference.size(), "homography_failed", good.size)
+            if (homography.empty()) return rejected("homography_failed", good.size)
             val maskBytes = ByteArray(inlierMask.rows())
             inlierMask.get(0, 0, maskBytes)
             val inliers = maskBytes.indices.filter { maskBytes[it].toInt() != 0 }
             if (inliers.size < MINIMUM_MATCHES || inliers.size < good.size * 0.35) {
-                return rejected(reference.size(), "insufficient_inliers", good.size)
+                return rejected("insufficient_inliers", good.size, inliers.size)
             }
             val sourceArray = sourcePoints.toArray()
             val destinationArray = destinationPoints.toArray()
             val inlierSources = inliers.map(sourceArray::get)
             val inlierDestinations = inliers.map(destinationArray::get)
             if (!hasCoverage(inlierSources, frame.bgr.size()) || !hasCoverage(inlierDestinations, reference.size())) {
-                return rejected(reference.size(), "localized_inliers", good.size)
+                return rejected("localized_inliers", good.size, inliers.size)
             }
             val inlierSource = MatOfPoint2f(*inlierSources.toTypedArray()).also(temporary::add)
             val projected = MatOfPoint2f().also(temporary::add)
@@ -177,7 +250,7 @@ object BurstRegistration {
                 hypot(expected.x - actual.x, expected.y - actual.y)
             } / inliers.size
             if (!meanResidual.isFinite() || meanResidual > MAXIMUM_RESIDUAL_PIXELS) {
-                return rejected(reference.size(), "residual_too_high", good.size)
+                return rejected("residual_too_high", good.size, inliers.size)
             }
             val corners = MatOfPoint2f(
                 Point(0.0, 0.0), Point(frame.bgr.cols().toDouble(), 0.0),
@@ -186,12 +259,12 @@ object BurstRegistration {
             val projectedCorners = MatOfPoint2f().also(temporary::add)
             Core.perspectiveTransform(corners, projectedCorners, homography)
             if (!plausibleFootprint(projectedCorners.toArray(), reference.size())) {
-                return rejected(reference.size(), "implausible_homography", good.size)
+                return rejected("implausible_homography", good.size, inliers.size)
             }
             // YUV is already tone mapped. Sensor exposure ratios are not RGB
             // gains: use robust observations of matched, unclipped features.
             val gain = observedGain(frame.bgr, reference, inlierSources, inlierDestinations)
-            if (gain !in 0.8..1.25) return rejected(reference.size(), "exposure_change_too_large", good.size)
+            if (gain !in 0.8..1.25) return rejected("exposure_change_too_large", good.size, inliers.size)
             val normalized = Mat().also(temporary::add)
             frame.bgr.convertTo(normalized, CvType.CV_8UC3, gain)
             Imgproc.warpPerspective(normalized, warped, homography, reference.size())
@@ -201,7 +274,7 @@ object BurstRegistration {
             // inside the source. Nearest masks admitted dark border mixtures.
             Imgproc.threshold(valid, valid, 254.0, 255.0, Imgproc.THRESH_BINARY)
             if (Core.countNonZero(valid) < reference.total() * 0.5) {
-                return rejected(reference.size(), "insufficient_overlap", good.size)
+                return rejected("insufficient_overlap", good.size, inliers.size)
             }
             accepted = true
             return RegisteredFrame(
@@ -315,10 +388,11 @@ object BurstRegistration {
         }
     }
 
-    private fun rejected(size: Size, reason: String, matches: Int? = null): RegisteredFrame {
+    private fun rejected(reason: String, matches: Int? = null, inliers: Int? = null): RegisteredFrame {
         val report = JSONObject().put("error", reason)
         if (matches != null) report.put("matches", matches)
-        return RegisteredFrame(Mat.zeros(size, CvType.CV_8UC3), Mat.zeros(size, CvType.CV_8UC1), report, accepted = false)
+        if (inliers != null) report.put("inliers", inliers)
+        return RegisteredFrame(image = null, mask = null, report = report, accepted = false)
     }
 
     private fun gray(image: Mat): Mat {

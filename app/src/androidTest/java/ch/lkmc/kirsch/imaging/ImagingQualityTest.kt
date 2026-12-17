@@ -399,13 +399,146 @@ class ImagingQualityTest : InstrumentationTestCase() {
         var result: BurstRegistration.Result? = null
         try {
             result = BurstRegistration.register(frames)
-            assertTrue("Blurred middle observation was chosen", result.referenceIndex != 1)
+            val reference = (0 until result.report.length()).map(result.report::getJSONObject).single { it.optBoolean("reference") }
+            assertTrue("Blurred middle observation was chosen", reference.getInt("frame") != 1)
             assertEquals(0.0, Core.norm(sharp, result.aligned[result.referenceIndex], Core.NORM_INF))
         } finally {
             sharp.release()
             result?.aligned?.forEach(Mat::release)
             result?.validMasks?.forEach(Mat::release)
             frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testRejectedViewsAreReplacedUntilTheViewBudgetIsMet() {
+        val print = largeTexture()
+        // The reference follows a rejected view, so its position among the
+        // registered views differs from its input position.
+        val frames = listOf(
+            CaptureFrameLoader.LoadedFrame(0, blankView(), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(1, view(print, 20, 20), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(2, blankView(), 1.0, 8),
+        )
+        val pending = ArrayDeque(listOf(
+            CaptureFrameLoader.LoadedFrame(3, blankView(), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(4, view(print, 26, 17), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(5, view(print, 15, 24), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(6, view(print, 23, 25), 1.0, 8),
+        ))
+        val offered = mutableListOf<CaptureFrameLoader.LoadedFrame>()
+        val acceptedSeen = mutableListOf<List<Int>>()
+        val expectedReference = frames[1].bgr.clone()
+        var result: BurstRegistration.Result? = null
+        try {
+            result = BurstRegistration.register(frames) { accepted ->
+                acceptedSeen += accepted
+                pending.removeFirstOrNull()?.also(offered::add)
+            }
+            assertEquals(3, result.acceptedFrameCount)
+            assertEquals(3, result.aligned.size)
+            assertEquals(3, result.validMasks.size)
+            assertEquals(0, result.referenceIndex)
+            assertEquals(0.0, Core.norm(expectedReference, result.aligned[result.referenceIndex], Core.NORM_INF))
+            assertEquals("The search continued after the view budget was met", 1, pending.size)
+            assertEquals(listOf(listOf(1), listOf(1), listOf(1, 4)), acceptedSeen)
+            assertTrue("Registration kept a substitute image", offered.all { it.bgr.empty() })
+            val attempts = (0 until result.report.length()).map(result.report::getJSONObject)
+            assertEquals(listOf(0, 1, 2, 3, 4, 5), attempts.map { it.getInt("frame") })
+            assertEquals(listOf(false, true, false, false, false, false), attempts.map { it.optBoolean("reference") })
+            assertEquals(listOf(false, false, false, true, true, true), attempts.map { it.optBoolean("substitute") })
+            assertEquals("frame_too_blurred", attempts[3].getString("error"))
+            assertFalse(attempts[4].has("error"))
+            assertFalse(attempts[5].has("error"))
+        } finally {
+            print.release()
+            expectedReference.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            pending.forEach { it.bgr.release() }
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testUnreadableSubstituteIsSkipped() {
+        val print = largeTexture()
+        val frames = listOf(
+            CaptureFrameLoader.LoadedFrame(0, view(print, 20, 20), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(1, view(print, 26, 17), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(2, blankView(), 1.0, 8),
+        )
+        var calls = 0
+        var result: BurstRegistration.Result? = null
+        try {
+            result = BurstRegistration.register(frames) {
+                calls++
+                when (calls) {
+                    1 -> throw BurstRegistration.UnreadableViewException(
+                        9, IllegalArgumentException("Acquisition asset hash mismatch: frames/frame-09.i420"),
+                    )
+                    2 -> CaptureFrameLoader.LoadedFrame(10, view(print, 15, 24), 1.0, 8)
+                    else -> null
+                }
+            }
+            assertEquals(2, calls)
+            assertEquals(3, result.acceptedFrameCount)
+            val unreadable = result.report.getJSONObject(3)
+            assertEquals(9, unreadable.getInt("frame"))
+            assertEquals("substitute_unreadable", unreadable.getString("error"))
+            assertTrue(unreadable.getString("detail").contains("frame-09"))
+            assertEquals(10, result.report.getJSONObject(4).getInt("frame"))
+        } finally {
+            print.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testFailingViewSourceKeepsRegisteredViews() {
+        val print = largeTexture()
+        val frames = listOf(
+            CaptureFrameLoader.LoadedFrame(0, view(print, 20, 20), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(1, view(print, 26, 17), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(2, blankView(), 1.0, 8),
+        )
+        var calls = 0
+        var result: BurstRegistration.Result? = null
+        try {
+            result = BurstRegistration.register(frames) {
+                calls++
+                throw IllegalStateException("capture package closed")
+            }
+            assertEquals(1, calls)
+            assertEquals(2, result.acceptedFrameCount)
+            assertEquals(2, result.aligned.size)
+            val last = result.report.getJSONObject(result.report.length() - 1)
+            assertEquals("substitute_source_failed", last.getString("error"))
+            assertTrue(last.getString("detail").contains("closed"))
+        } finally {
+            print.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testDuplicateFrameIndicesAreRejected() {
+        val directory = File(instrumentation.targetContext.cacheDir, "duplicate-${UUID.randomUUID()}")
+        check(directory.mkdirs())
+        try {
+            val record = JSONObject().put("frame_index", 0).put("width", 2).put("height", 2).put("files", JSONArray())
+            File(directory, "capture.json").writeText(JSONObject()
+                .put("status", "accepted").put("mode", "yuv-420-888")
+                .put("frames", JSONArray().put(record).put(JSONObject(record.toString())))
+                .toString())
+            try {
+                CaptureFrameLoader.open(directory)
+                fail("Accepted duplicate frame indices")
+            } catch (error: IllegalArgumentException) {
+                assertTrue(error.message.orEmpty().contains("unique"))
+            }
+        } finally {
+            directory.deleteRecursively()
         }
     }
 
@@ -562,6 +695,28 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
         return image
     }
+
+    /** A grey print larger than one view, so views are exact translations without borders. */
+    private fun largeTexture(): Mat {
+        val random = Random(61)
+        val pixels = ByteArray(360 * 360 * 3)
+        for (offset in pixels.indices step 3) {
+            val value = 40 + random.nextInt(170)
+            for (channel in 0..2) pixels[offset + channel] = value.toByte()
+        }
+        return Mat(360, 360, CvType.CV_8UC3).also { it.put(0, 0, pixels) }
+    }
+
+    private fun view(print: Mat, x: Int, y: Int): Mat {
+        val window = print.submat(y, y + 320, x, x + 320)
+        return try {
+            window.clone()
+        } finally {
+            window.release()
+        }
+    }
+
+    private fun blankView(): Mat = Mat(320, 320, CvType.CV_8UC3, Scalar.all(128.0))
 
     private fun texturedImage(): Mat {
         val random = Random(47)
