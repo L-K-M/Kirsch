@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
@@ -20,7 +21,7 @@ class CornerEditorView(context: Context) : View(context) {
 
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xffffb84d.toInt()
+        color = context.getColor(R.color.gold)
         style = Paint.Style.STROKE
         strokeWidth = resources.displayMetrics.density * 3
     }
@@ -53,6 +54,12 @@ class CornerEditorView(context: Context) : View(context) {
     private val reticlePaints = arrayOf(reticleHaloPaint, reticlePaint)
     private val reticleDirections = arrayOf(1f to 0f, -1f to 0f, 0f to 1f, 0f to -1f)
     private var bitmap: Bitmap? = null
+    // Stored corners always refer to the original working image. Draw and
+    // drag in the same orientation as the finished scan, without resampling it.
+    private val imageToView = Matrix()
+    private val viewToImage = Matrix()
+    private var quarterTurns = 0
+    private val gutter = context.dp(16)
     private val destination = RectF()
     private var activeCorner = -1
     private var grabOffsetX = 0f
@@ -70,7 +77,8 @@ class CornerEditorView(context: Context) : View(context) {
         minimumHeight = (280 * resources.displayMetrics.density).toInt()
     }
 
-    fun setImage(value: Bitmap) {
+    fun setImage(value: Bitmap, rotation: Int) {
+        quarterTurns = rotation.mod(4)
         bitmap?.takeIf { it !== value }?.recycle()
         bitmap = value
         requestLayout()
@@ -96,7 +104,11 @@ class CornerEditorView(context: Context) : View(context) {
         val desiredHeight = if (source == null || source.width == 0) {
             minimumHeight
         } else {
-            (width * source.height.toFloat() / source.width).toInt().coerceAtLeast(minimumHeight)
+            val ratio = source.height.toFloat() / source.width
+            val aspect = if (quarterTurns % 2 == 0) ratio else 1 / ratio
+            val ideal = ((width - 2 * gutter) * aspect).toInt() + 2 * gutter
+            val limit = context.dp(resources.configuration.screenHeightDp * 2 / 3)
+            ideal.coerceIn(minimumHeight, limit.coerceAtLeast(minimumHeight))
         }
         setMeasuredDimension(width, resolveSize(desiredHeight, heightMeasureSpec))
     }
@@ -104,16 +116,22 @@ class CornerEditorView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val source = bitmap ?: return
-        val scale = minOf(width.toFloat() / source.width, height.toFloat() / source.height)
-        val drawWidth = source.width * scale
-        val drawHeight = source.height * scale
-        destination.set(
-            (width - drawWidth) / 2,
-            (height - drawHeight) / 2,
-            (width + drawWidth) / 2,
-            (height + drawHeight) / 2,
-        )
+        val swapped = quarterTurns % 2 != 0
+        val availableWidth = (if (swapped) height else width) - 2 * gutter
+        val availableHeight = (if (swapped) width else height) - 2 * gutter
+        val scale = minOf(availableWidth.toFloat() / source.width, availableHeight.toFloat() / source.height)
+        if (scale <= 0) return
+        val w = source.width * scale
+        val h = source.height * scale
+        destination.set(0f, 0f, w, h)
+        imageToView.setTranslate(-w / 2f, -h / 2f)
+        imageToView.postRotate(quarterTurns * 90f)
+        imageToView.postTranslate(width / 2f, height / 2f)
+        imageToView.invert(viewToImage)
+        canvas.save()
+        canvas.concat(imageToView)
         canvas.drawBitmap(source, null, destination, imagePaint)
+        canvas.restore()
         val displayPoints = points.map(::displayPoint)
         displayPoints.indices.forEach { index ->
             val first = displayPoints[index]
@@ -221,9 +239,11 @@ class CornerEditorView(context: Context) : View(context) {
 
     private fun updateCorner(x: Float, y: Float) {
         if (activeCorner !in points.indices) return
+        val source = floatArrayOf(x + grabOffsetX, y + grabOffsetY)
+        viewToImage.mapPoints(source)
         val updated = Point(
-            ((x + grabOffsetX - destination.left) / destination.width()).toDouble().coerceIn(0.0, 1.0),
-            ((y + grabOffsetY - destination.top) / destination.height()).toDouble().coerceIn(0.0, 1.0),
+            (source[0] / destination.width()).toDouble().coerceIn(0.0, 1.0),
+            (source[1] / destination.height()).toDouble().coerceIn(0.0, 1.0),
         )
         val previous = points[activeCorner]
         if (previous.x == updated.x && previous.y == updated.y) return
@@ -232,9 +252,9 @@ class CornerEditorView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun displayPoint(point: Point): Pair<Float, Float> =
-        Pair(
-            destination.left + destination.width() * point.x.toFloat(),
-            destination.top + destination.height() * point.y.toFloat(),
-        )
+    private fun displayPoint(point: Point): Pair<Float, Float> {
+        val coords = floatArrayOf(destination.width() * point.x.toFloat(), destination.height() * point.y.toFloat())
+        imageToView.mapPoints(coords)
+        return coords[0] to coords[1]
+    }
 }

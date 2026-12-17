@@ -4,7 +4,7 @@ Kirsch captures an immutable Camera2 acquisition package, processes accepted YUV
 
 ## Scanning Flow
 
-The main screen is a full-screen scanner: frame the photo, tap the shutter, hold still until Kirsch keeps the first view, then move the phone in slow circles while a four-segment coverage ring fills — the same interaction as fingerprint enrollment. Each ring segment (right, down, left, up) fills only when the accumulated motion reaches that direction's displacement target, so a one-directional wiggle cannot finish the sweep. Capture ends when all four directions are covered, the scan processes in the background, and the review screen opens automatically. Debug and benchmark controls live under Settings.
+Frame the photo, tap the shutter, and hold still until Kirsch keeps the first view. In the default glare-removal mode, move the phone in slow circles to fill the four-segment coverage ring. Each ring segment (right, down, left, up) fills only when the accumulated motion reaches that direction's displacement target, so a one-directional wiggle cannot finish the sweep. Capture ends when all four directions are covered, the scan processes in the background, and the review screen opens automatically. Change the capture mode above the viewfinder or in Settings. Open Scans to find a photo by thumbnail, date and status or retry a failed scan.
 
 The ring follows phone motion in display coordinates when the rear sensor orientation is known. It is driven only by measured camera motion (subsampled phase correlation between consecutive frames); the guidance text is fixed, no visual target is placed at print corners or any other image position, and nothing in the capture flow reacts to glare or image content beyond a focus/stability gate. Those constraints are deliberate — see the patent dispositions in `PLAN.md`.
 
@@ -55,7 +55,7 @@ The review screen provides draggable print corners (with a magnifier loupe while
 
 Corner drafts survive screen recreation. Save, rotation, and restoration wait until changed corners are applied, so the displayed draft cannot be silently discarded. Rotate clockwise creates a new JPEG and lossless TIFF companion; later cropping preserves that orientation, and repeated turns use the lossless companion. Confirmed physical dimensions swap with the output axes.
 
-Save to Photos stays in a fixed footer outside the scrolling image and editing controls. System-bar and keyboard insets keep it reachable with large text. The footer identifies the selected output and explains when unapplied corners block saving.
+Review shows the selected output and keeps **Save to Photos** within reach as you scroll. Choose **Corners** to adjust the source image in the same orientation as the preview. The footer switches to **Cancel** and **Apply corners** until you return to the finished scan.
 
 Live edits and saves survive screen recreation without reopening controls early. The replacement screen reloads the committed image before becoming editable, and failed edits preserve the corner draft. Returning to a previously open review also refreshes the saved version. Gallery export uses application context and leaves the source derivative unchanged.
 

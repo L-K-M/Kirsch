@@ -4,11 +4,12 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.text.Html
+import android.view.View
+import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.ListView
 import android.widget.ScrollView
-import android.widget.TextView
 import org.json.JSONObject
 
 /**
@@ -25,26 +26,24 @@ class LicensesActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setTitle(R.string.open_source_licenses)
-        val pad = (16 * resources.displayMetrics.density).toInt()
+        SystemBars.optIn(this)
         val entries = (libraryEntries() + assetEntries()).sortedBy { it.title.lowercase() }
         val list = ListView(this).apply {
-            // Edge-to-edge (targetSdk 35+): keep the rows clear of the system bars.
-            fitsSystemWindows = true
-            clipToPadding = false
-            addHeaderView(
-                TextView(context).apply {
-                    setText(R.string.open_source_licenses)
-                    textSize = 22f
-                    setPadding(pad, pad, pad, pad / 2)
-                },
-                null,
-                false,
-            )
-            adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, entries)
+            divider = null
+            addHeaderView(readingWidth(topBar(R.string.open_source_licenses) { finish() }), null, false)
+            adapter = object : ArrayAdapter<Entry>(context, 0, entries) {
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val entry = entries[position]
+                    return readingWidth(option(entry.title, entry.subtitle).apply {
+                        setPadding(dp(24), dp(14), dp(24), dp(14))
+                    })
+                }
+            }
             onItemClickListener = AdapterView.OnItemClickListener { parent, _, position, _ ->
-                show(parent.getItemAtPosition(position) as Entry, pad)
+                show(parent.getItemAtPosition(position) as Entry, dp(20))
             }
         }
+        SystemBars.pad(list, left = true, top = true, right = true, bottom = true)
         setContentView(list)
     }
 
@@ -92,7 +91,7 @@ class LicensesActivity : Activity() {
             }
 
     private fun show(entry: Entry, pad: Int) {
-        val body = TextView(this).apply {
+        val body = label(Type.BODY).apply {
             text = entry.load()
             setTextIsSelectable(true)
             setPadding(pad, pad, pad, pad)

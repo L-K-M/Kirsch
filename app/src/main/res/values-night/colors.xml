@@ -1,0 +1,12 @@
+<resources>
+    <color name="canvas">@color/camera</color>
+    <color name="surface">#202226</color>
+    <color name="soft">#303237</color>
+    <color name="ink">@color/paper</color>
+    <color name="muted">#BCC1CA</color>
+    <color name="accent">@color/gold</color>
+    <color name="tint">#44311A</color>
+    <color name="success">#80DBB3</color>
+    <color name="problem">#FFAAA3</color>
+    <bool name="light_bars">false</bool>
+</resources>
