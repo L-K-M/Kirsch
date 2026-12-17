@@ -41,22 +41,38 @@ repository.
   gates. Rejected views no longer hold full-resolution placeholder images,
   so memory stays bounded by registered views. Rejection reports now
   include the inlier count.
-- **Evidence:** a pipeline regression failed before the correction. Replaying
-  six real acquisitions through the app pipeline on an API 31 arm64 emulator
-  fused five of six, compared with two of six before. Inside the detected
-  print, no fused pixel differed from the reference by more than 16 code
-  values in four compared captures, and strong-edge gradients stayed within
-  1.5% of the reference. Emulator processing took 4.2 to 8.0 seconds per
-  fused capture across two runs; phone timing is unverified.
+- **Evidence:** a pipeline regression failed before the correction. Six
+  real acquisitions were replayed through the app pipeline on an API 31
+  arm64 emulator. Before #57, five of six fused with this correction,
+  compared with two of six without it. With #57 merged, four of six fuse
+  with it and one of six without it. Strong-edge gradients inside the
+  detected print match the reference in every fused replay. Emulator
+  processing took 3.6 to 8.0 seconds per fused capture; phone timing is
+  unverified.
 
-One fast sweep still falls back: only one of its other 13 views passes
-registration. Optical-flow checks on the print show 1 to 3 pixel residual
-misalignment with poor tracking in those views, so the gate is not loosened
-here. A single radial distortion term removes part of that residual. The
-inlier ratio itself also reflects coarse ORB keypoint localization, so a
-direct alignment measurement is a candidate replacement that needs its own
-evidence. Capture warnings, including low light, are recorded but not shown,
-and the low-light warning only applies to manual-sensor cameras.
+Remaining limits found in the same replays:
+
+- One fast sweep still falls back: only one of its other 13 views passes
+  registration. Optical-flow checks on the print show 1 to 3 pixel residual
+  misalignment with poor tracking in those views, so the geometry gates are
+  not loosened here. A single radial distortion term removes part of that
+  residual. The inlier ratio also reflects coarse ORB keypoint
+  localization, so a direct alignment measurement is a candidate
+  replacement that needs its own evidence.
+- #57's native-resolution sharpness score spreads views further apart, so
+  the unchanged 0.6 ratio now rejects views that registered and aligned
+  well under the previous score. One sweep that fused with this correction
+  before #57 falls back again for that reason. With the gate disabled in a private replay it
+  fused, and strong-edge gradients still matched the reference. The gate
+  needs recalibrating for the new score.
+- In replays of the merged fusion, flat print areas carry 1.0 to 2.2 times
+  the reference's fine-scale noise, and one capture showed blocky light
+  patches beside an edge that the earlier fusion of a similar view set did
+  not produce. Up to 0.9% of print pixels changed by more than 16 code
+  values (1.1% with the sharpness gate disabled).
+- Capture warnings, including low light, are recorded but not shown, and
+  the low-light warning only applies to manual-sensor cameras. This phone
+  lacks `MANUAL_SENSOR` and swept at 25 to 30 ms.
 
 ## 2026-10-04 exported-capture follow-up
 
