@@ -106,6 +106,34 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testSensorNoiseCannotMakeASoftFrameOutrankTheSharpPrint() {
+        val sharp = Mat(640, 640, CvType.CV_8UC3, Scalar.all(135.0))
+        for (y in 24 until 630 step 40) {
+            Imgproc.putText(sharp, "Kirsch 123   Kirsch 123   Kirsch 123", Point(8.0, y.toDouble()),
+                Imgproc.FONT_HERSHEY_COMPLEX, 0.9, Scalar.all(105.0), 1, Imgproc.LINE_AA)
+        }
+        val soft = Mat()
+        Imgproc.GaussianBlur(sharp, soft, org.opencv.core.Size(11.0, 11.0), 2.5)
+        val noise = Random(37)
+        val row = ByteArray(soft.cols() * 3)
+        repeat(soft.rows()) { y ->
+            soft.get(y, 0, row)
+            for (offset in row.indices step 3) {
+                val delta = noise.nextInt(25) - 12
+                for (channel in offset..offset + 2) row[channel] = (row[channel] + delta).toByte()
+            }
+            soft.put(y, 0, row)
+        }
+        val frames = listOf(sharp, soft).mapIndexed { index, image -> CaptureFrameLoader.LoadedFrame(index, image, 1.0, 8) }
+        try {
+            val assessment = BurstRegistration.assess(frames)
+            Log.i("KirschQualityTest", "sharp_then_noisy scores=${assessment.scores}")
+            assertEquals("Noise outranked the sharp print: ${assessment.scores}", 0, assessment.referenceIndex)
+        } finally {
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
     fun testPrintWithOnlyOneDetailedRegionKeepsItsSharpFrame() {
         val print = Mat(640, 640, CvType.CV_8UC3, Scalar.all(128.0))
         Imgproc.putText(print, "1980", Point(263.0, 326.0), Imgproc.FONT_HERSHEY_COMPLEX, 1.2, Scalar.all(24.0), 2)

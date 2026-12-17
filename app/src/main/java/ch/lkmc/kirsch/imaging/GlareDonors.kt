@@ -9,6 +9,8 @@ import org.opencv.imgproc.Imgproc
  * A reflection lifts a patch of the reference. A displaced edge can also
  * look darker in other views, but usually has a nearby edge of the opposite
  * sign. Exclude those views locally, without losing their evidence elsewhere.
+ * A shadow next to a reflection can give the same signal. Leaving glare
+ * there is preferable to copying a second edge into the print.
  */
 internal class GlareDonors(images: List<Mat>, masks: List<Mat>, referenceIndex: Int) {
     private companion object {

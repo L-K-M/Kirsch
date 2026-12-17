@@ -3,6 +3,7 @@ package ch.lkmc.kirsch.imaging
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.opencv.calib3d.Calib3d
@@ -24,6 +25,11 @@ object BurstRegistration {
     private const val MINIMUM_SHARPNESS_RATIO = 0.6
     private const val MAX_PATCH_SIDE = 320
     private const val OUTLIER_DISCOUNT = 0.75
+    // White noise variance scales with the sum of squared filter weights.
+    // The mixed second derivative has gain 36, the Laplacian after a
+    // separable [1, 2, 1] / 4 blur has gain 13/32.
+    private const val NOISE_VARIANCE_RATIO = (13.0 / 32.0) / 36.0
+    private const val MIN_RETAINED_VARIANCE = 0.10
     private const val MAXIMUM_RESIDUAL_PIXELS = 1.5
 
     data class Result(
@@ -221,10 +227,15 @@ object BurstRegistration {
         val width = (image.cols() / 4).coerceIn(1, MAX_PATCH_SIDE)
         val height = (image.rows() / 4).coerceIn(1, MAX_PATCH_SIDE)
         val patchGray = Mat()
-        val laplacian = Mat()
+        val response = Mat()
         val mean = MatOfDouble()
         val deviation = MatOfDouble()
         val scores = DoubleArray(9)
+        fun responseVariance(): Double {
+            Core.meanStdDev(response, mean, deviation)
+            val sigma = deviation.toArray()[0]
+            return sigma * sigma
+        }
         try {
             for (row in 1..3) for (column in 1..3) {
                 val x = image.cols() * column / 4 - width / 2
@@ -235,10 +246,16 @@ object BurstRegistration {
                 } finally {
                     patch.release()
                 }
-                Imgproc.GaussianBlur(patchGray, patchGray, Size(3.0, 3.0), 0.8)
-                Imgproc.Laplacian(patchGray, laplacian, CvType.CV_16S)
-                Core.meanStdDev(laplacian, mean, deviation)
-                scores[(row - 1) * 3 + column - 1] = deviation.toArray()[0]
+                // The mixed derivative ignores straight horizontal and vertical
+                // edges but responds strongly to sensor noise. Cap the discount
+                // because real texture can also excite both axes.
+                Imgproc.Sobel(patchGray, response, CvType.CV_16S, 2, 2, 3)
+                val noise = responseVariance() * NOISE_VARIANCE_RATIO
+                patchGray.convertTo(patchGray, CvType.CV_32F)
+                Imgproc.GaussianBlur(patchGray, patchGray, Size(3.0, 3.0), 0.0)
+                Imgproc.Laplacian(patchGray, response, CvType.CV_32F)
+                val variance = responseVariance()
+                scores[(row - 1) * 3 + column - 1] = sqrt(maxOf(variance - noise, variance * MIN_RETAINED_VARIANCE))
             }
             // Limit the influence of a single high-contrast border or reflection.
             // Keep some weight even when all the detail is in one patch.
@@ -249,7 +266,7 @@ object BurstRegistration {
             return typicalDeviation * typicalDeviation
         } finally {
             patchGray.release()
-            laplacian.release()
+            response.release()
             mean.release()
             deviation.release()
         }

@@ -376,20 +376,19 @@ object ConservativeFusion {
             details.get(row, 0, detailRow)
             for (column in 0 until width) {
                 val sourceOffset = column * 3
-                val lift = highlightRow[column].toInt() and 0xff
-                val donorCell = if (lift > 0) donors.cell(column, row) else UNRESTRICTED_CELL
+                val supportedLift = highlightRow[column].toInt() and 0xff
+                val donorCell = if (supportedLift > 0) donors.cell(column, row) else UNRESTRICTED_CELL
                 val validCount = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donors, donorCell)
                 var allSaturated = validCount > 0
                 for (index in 0 until validCount) allSaturated = allSaturated && sampleLumas[index] >= 250
                 val referencePosition = (0 until validCount).firstOrNull { sampleIndices[it] == referenceIndex }
+                val clean = if (supportedLift > 0 && referencePosition != null) {
+                    cleanAnchor(imageRows, sourceOffset, sampleIndices, sampleLumas, validCount, referenceIndex)
+                } else -1
+                val lift = if (clean >= 0) supportedLift else 0
                 val selection = when {
                     referencePosition == null -> select(sampleLumas, validCount)
-                    lift > 0 -> {
-                        val anchor = cleanAnchor(imageRows, sourceOffset, sampleIndices, sampleLumas, validCount, referenceIndex)
-                        // Both passes use the same immutable samples and donor grid.
-                        check(anchor >= 0) { "Supported glare pixel lost its clean views" }
-                        agreeingRun(sampleLumas, validCount, anchor, AGREEMENT_TOLERANCE)
-                    }
+                    clean >= 0 -> agreeingRun(sampleLumas, validCount, clean, AGREEMENT_TOLERANCE)
                     else -> agreeingRun(sampleLumas, validCount, referencePosition, AGREEMENT_TOLERANCE)
                 }
                 var contributors = 0
@@ -432,9 +431,9 @@ object ConservativeFusion {
                         val weight = OUTLIER_SPREAD - lift
                         val divisor = (OUTLIER_SPREAD - AGREEMENT_TOLERANCE) * (contributors + 1)
                         for (channel in sourceOffset..sourceOffset + 2) {
-                            val clean = outputRow[channel].toInt() and 0xff
+                            val recovered = outputRow[channel].toInt() and 0xff
                             val original = imageRows[referenceIndex][channel].toInt() and 0xff
-                            outputRow[channel] = ((clean * (divisor - weight) + original * weight + divisor / 2) / divisor).toByte()
+                            outputRow[channel] = ((recovered * (divisor - weight) + original * weight + divisor / 2) / divisor).toByte()
                         }
                         contributors++
                     }
