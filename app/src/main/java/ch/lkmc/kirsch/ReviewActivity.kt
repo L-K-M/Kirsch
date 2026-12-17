@@ -148,7 +148,9 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     ) {
         val generation = ++loadGeneration
         failed = false
-        statusOverride?.let { status.text = it }
+        // Publish the result with the new image and enabled controls. A
+        // correction error shown earlier would point at a disabled editor.
+        if (completedOperationId == null && statusOverride != null) status.text = statusOverride
         setBusy(true)
         Thread({
             val result = runCatching(::readScan)
