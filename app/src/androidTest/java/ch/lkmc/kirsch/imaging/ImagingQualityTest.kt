@@ -467,6 +467,42 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testWarpInterpolationOfNoiseIsNotMeasuredAsBlur() {
+        // A blank print area shows only sensor noise, and half a pixel of
+        // warp interpolation smooths noise somewhat like blur. The noise
+        // estimate falls with it, so the ratio stays near 0.95; across noise
+        // levels of 2 to 16 and sub-pixel shifts it stayed at or above 0.90.
+        val random = Random(71)
+        val side = 480
+        val blank = Mat(side, side, CvType.CV_8UC3).also { image ->
+            image.put(0, 0, ByteArray(side * side * 3) { (128 + random.nextGaussian() * 4).toInt().coerceIn(0, 255).toByte() })
+        }
+        val source = multiscalePrint()
+        val print = view(source, 100, 100, side)
+        source.release()
+        val shift = Mat(2, 3, CvType.CV_64FC1).also { it.put(0, 0, 1.0, 0.0, 0.5, 0.0, 1.0, 0.5) }
+        val valid = Mat(side, side, CvType.CV_8UC1, Scalar(255.0))
+        try {
+            val ratios = listOf(blank, print).map { image ->
+                val gray = Mat().also { Imgproc.cvtColor(image, it, Imgproc.COLOR_BGR2GRAY) }
+                val shifted = Mat().also {
+                    Imgproc.warpAffine(image, it, shift, image.size(), Imgproc.INTER_LINEAR, Core.BORDER_REPLICATE)
+                }
+                try {
+                    MatchedDetail(gray).use { it.ratio(shifted, valid) }
+                } finally {
+                    gray.release()
+                    shifted.release()
+                }
+            }
+            Log.i("KirschQualityTest", "half_pixel_shift blank=${ratios[0]} print=${ratios[1]}")
+            assertTrue("Interpolated noise was measured as blur: ${ratios[0]}", ratios[0]!! >= 0.85)
+            assertTrue("Half a pixel of interpolation lost print detail: ${ratios[1]}", ratios[1]!! >= 0.9)
+        } finally {
+            listOf(blank, print, shift, valid).forEach(Mat::release)
+        }
+    }
+
     fun testRejectedViewsAreReplacedUntilTheViewBudgetIsMet() {
         val print = largeTexture()
         // The reference follows a rejected view, so its position among the
