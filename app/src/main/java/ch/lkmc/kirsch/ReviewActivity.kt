@@ -20,9 +20,11 @@ import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
 import ch.lkmc.kirsch.derivative.DerivativeStore
 import ch.lkmc.kirsch.derivative.RestorationRecipe
+import ch.lkmc.kirsch.scan.CaptureAdvice
 import ch.lkmc.kirsch.scan.ScanManifestStore
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
 import java.io.File
+import org.json.JSONArray
 import org.json.JSONObject
 import org.opencv.core.Point
 import kotlin.math.abs
@@ -248,6 +250,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     }
                     if (!manifest.optBoolean("used_fusion") && manifest.optString("fusion_failure").isNotBlank()) {
                         add(getString(if (accepted) R.string.review_fusion_saved_warning else R.string.review_fusion_warning))
+                    }
+                    val advice = manifest.optJSONArray("capture_advice") ?: JSONArray()
+                    (0 until advice.length()).mapNotNull { CaptureAdvice.fromManifest(advice.optString(it)) }.forEach {
+                        add(getString(when (it) {
+                            CaptureAdvice.MOVE_SLOWER -> R.string.review_advice_move_slower
+                            CaptureAdvice.FINISH_SWEEP -> R.string.review_advice_finish_sweep
+                        }))
                     }
                 }.joinToString("\n\n"),
             )

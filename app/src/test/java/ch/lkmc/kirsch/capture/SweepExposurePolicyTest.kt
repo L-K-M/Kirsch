@@ -6,6 +6,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SweepExposurePolicyTest {
+    private val grlRanges = listOf(12..15, 15..15, 14..20, 20..20, 24..24, 14..25, 25..25, 14..30, 30..30)
+
+    @Test
+    fun fastestFixedRangeCapsTheAutomaticShutter() {
+        assertEquals(30..30, SweepExposurePolicy.fastestFixedFpsRange(grlRanges, 33_333_333L))
+    }
+
+    @Test
+    fun fixedRangeStaysWithinWhatTheCaptureStreamSustains() {
+        assertEquals(20..20, SweepExposurePolicy.fastestFixedFpsRange(grlRanges, 50_000_000L))
+    }
+
+    @Test
+    fun withoutAFittingFixedRangeTheDefaultIsKept() {
+        assertEquals(null, SweepExposurePolicy.fastestFixedFpsRange(listOf(15..30, 7..30), 33_333_333L))
+        assertEquals(null, SweepExposurePolicy.fastestFixedFpsRange(grlRanges, 0L))
+    }
+
     @Test
     fun indoorSweepTradesLongExposureForSensitivity() {
         val exposure = select(40_000_000L, 100)

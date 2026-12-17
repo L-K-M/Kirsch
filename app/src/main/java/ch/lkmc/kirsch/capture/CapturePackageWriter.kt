@@ -73,6 +73,14 @@ class CapturePackageWriter(
         errors += message
     }
 
+    @Volatile
+    private var sweepOutcome: JSONObject? = null
+
+    /** Records how the sweep moved and ended, for processing and review advice. */
+    fun setSweepOutcome(outcome: JSONObject) {
+        sweepOutcome = outcome
+    }
+
     fun addWarning(message: String) {
         warnings += message
     }
@@ -186,6 +194,7 @@ class CapturePackageWriter(
                 "extensions",
                 JSONObject()
                     .put("warnings", JSONArray(warningSnapshot))
+                    .put("sweep_outcome", sweepOutcome ?: JSONObject.NULL)
                     .put("capture_profile", captureProfile.manifestValue)
                     .put("requested_frame_interval_ns", captureProfile.frameIntervalNs)
                     .put("capture_elapsed_ms", SystemClock.elapsedRealtime() - createdElapsedMs)

@@ -17,8 +17,10 @@ import kotlin.math.min
  * Design constraint carried over from PLAN.md: progress and completion are
  * functions of camera motion only. Frames are gated on spacing and a
  * relative sharpness (stability) check — never on glare or highlight
- * content. The user guidance is fixed text, and no visual target is placed
- * at print corners or any other predetermined image position.
+ * content. The user guidance is fixed text, apart from a speed prompt driven
+ * only by camera motion and exposure time ([SweepMotion]), and no visual
+ * target is placed at print corners or any other predetermined image
+ * position.
  *
  * All coordinates are in the units of the caller's shift measurements
  * (analysis pixels); [frameWidth] must be in the same units.
@@ -82,6 +84,8 @@ class SweepPolicy(
         /** Position of this observation relative to the sweep origin, in analysis pixels. */
         val positionX: Double,
         val positionY: Double,
+        /** False when this frame's shift was not trusted, so the position did not move. */
+        val validMotion: Boolean = true,
     )
 
     private val directionTarget = settings.directionReachFraction * frameWidth
@@ -189,6 +193,7 @@ class SweepPolicy(
             endedEarly = endedEarly,
             positionX = positionX,
             positionY = positionY,
+            validMotion = validMotion,
         )
     }
 }

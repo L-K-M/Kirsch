@@ -96,6 +96,24 @@ class ReviewActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testCaptureAdviceExplainsHowToGetABetterScan() {
+        val manifest = createScan("review")
+        val record = JSONObject(manifest.readText())
+            .put("fusion_failure", "Fewer than three frames passed registration")
+            .put("capture_advice", org.json.JSONArray(listOf("move_slower", "finish_sweep", "unknown_future_value")))
+        manifest.writeText(record.toString())
+        openScan(manifest)
+
+        instrumentation.runOnMainSync {
+            val texts = descendants(requireNotNull(activity).window.decorView).filterIsInstance<TextView>()
+                .map { it.text.toString() }
+            val context = instrumentation.targetContext
+            assertTrue(texts.any { it.contains(context.getString(R.string.review_fusion_warning)) })
+            assertTrue(texts.any { it.contains(context.getString(R.string.review_advice_move_slower)) })
+            assertTrue(texts.any { it.contains(context.getString(R.string.review_advice_finish_sweep)) })
+        }
+    }
+
     fun testUnappliedCornerChangesBlockSavingAndSurviveRecreation() {
         openScan(createScan("review"))
         var draftX = 0.0
