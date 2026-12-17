@@ -22,7 +22,12 @@ import org.opencv.imgproc.Imgproc
 
 object BurstRegistration {
     private const val MINIMUM_MATCHES = 12
-    private const val MINIMUM_SHARPNESS_RATIO = 0.6
+    // Before registration the score also changes with framing and glare
+    // position, by up to about a third between equally sharp views. This
+    // only skips views too blurred to be worth registering (about 12 px of
+    // motion blur in synthetic sweeps). [MatchedDetail] makes the actual blur
+    // decision on the registered pixels.
+    private const val MINIMUM_PREFILTER_SHARPNESS_RATIO = 0.1
     private const val MAX_PATCH_SIDE = 320
     private const val OUTLIER_DISCOUNT = 0.75
     // White noise variance scales with the sum of squared filter weights.
@@ -105,10 +110,11 @@ object BurstRegistration {
         val scores = assessment.scores
         val referenceIndex = assessment.referenceIndex
         val reference = frames[referenceIndex].bgr
-        val minimumSharpness = scores[referenceIndex] * MINIMUM_SHARPNESS_RATIO
+        val minimumSharpness = scores[referenceIndex] * MINIMUM_PREFILTER_SHARPNESS_RATIO
         val orb = ORB.create(8_000)
         val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
         val referenceGray = gray(reference)
+        var detail: MatchedDetail? = null
         val referenceKeypoints = org.opencv.core.MatOfKeyPoint()
         val referenceDescriptors = Mat()
         val emptyMask = Mat()
@@ -119,6 +125,7 @@ object BurstRegistration {
         try {
             orb.detectAndCompute(referenceGray, emptyMask, referenceKeypoints, referenceDescriptors)
             require(referenceDescriptors.rows() >= MINIMUM_MATCHES) { "Reference frame has too few features for safe fusion" }
+            val matchedDetail = MatchedDetail(referenceGray).also { detail = it }
             referenceGray.release()
             val referencePoints = referenceKeypoints.toArray()
             val reports = JSONArray()
@@ -126,7 +133,7 @@ object BurstRegistration {
                 val registration = if (score < minimumSharpness) {
                     rejected("frame_too_blurred")
                 } else {
-                    registerOne(frame, reference, referencePoints, referenceDescriptors, orb, matcher)
+                    registerOne(frame, reference, referencePoints, referenceDescriptors, orb, matcher, matchedDetail)
                 }
                 if (registration.accepted) {
                     aligned += requireNotNull(registration.image)
@@ -175,6 +182,7 @@ object BurstRegistration {
             masks.forEach(Mat::release)
             throw error
         } finally {
+            detail?.close()
             referenceGray.release()
             referenceDescriptors.release()
             referenceKeypoints.release()
@@ -199,6 +207,7 @@ object BurstRegistration {
         referenceDescriptors: Mat,
         orb: ORB,
         matcher: DescriptorMatcher,
+        detail: MatchedDetail,
     ): RegisteredFrame {
         val temporary = mutableListOf<Mat>()
         val pairs = mutableListOf<org.opencv.core.MatOfDMatch>()
@@ -276,11 +285,21 @@ object BurstRegistration {
             if (Core.countNonZero(valid) < reference.total() * 0.5) {
                 return rejected("insufficient_overlap", good.size, inliers.size)
             }
+            // Unmeasurable detail (almost all of the overlap saturated or
+            // changed by glare) keeps the view: it already passed every
+            // geometry gate, and fusion keeps the reference where they differ.
+            val detailRatio = detail.ratio(warped, valid)
+            if (detailRatio != null && detailRatio < MatchedDetail.MINIMUM_RATIO) {
+                return rejected("frame_too_blurred", good.size, inliers.size).also {
+                    it.report.put("detail_ratio", detailRatio)
+                }
+            }
             accepted = true
             return RegisteredFrame(
                 warped, valid,
                 JSONObject().put("matches", good.size).put("inliers", inliers.size)
-                    .put("mean_residual_px", meanResidual).put("observed_rgb_gain", gain),
+                    .put("mean_residual_px", meanResidual).put("observed_rgb_gain", gain)
+                    .put("detail_ratio", detailRatio ?: JSONObject.NULL),
                 accepted = true,
             )
         } finally {

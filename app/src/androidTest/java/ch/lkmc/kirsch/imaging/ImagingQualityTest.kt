@@ -410,6 +410,63 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testGlareThatLowersTheSharpnessScoreDoesNotRejectASharpView() {
+        val print = multiscalePrint()
+        val reference = view(print, 60, 60, 640)
+        // Saturated glare over most of the fixed scoring patches lowers the
+        // pre-registration score as much as heavy blur would.
+        val glared = view(print, 72, 51, 640)
+        for (center in listOf(Point(320.0, 320.0), Point(160.0, 480.0), Point(480.0, 160.0))) {
+            Imgproc.circle(glared, center, 120, Scalar.all(255.0), -1, Imgproc.LINE_AA)
+        }
+        val frames = listOf(reference, glared).mapIndexed { index, image ->
+            CaptureFrameLoader.LoadedFrame(index, image, 1.0, 8)
+        }
+        val scores = BurstRegistration.assess(frames).scores
+        var result: BurstRegistration.Result? = null
+        try {
+            assertTrue("Glare did not lower the score enough to test the gate: $scores", scores[1] < scores[0] * 0.6)
+            result = BurstRegistration.register(frames)
+            val attempt = result.report.getJSONObject(1)
+            Log.i("KirschQualityTest", "glare score_ratio=${scores[1] / scores[0]} detail_ratio=${attempt.optDouble("detail_ratio")}")
+            assertFalse("A sharp view with glare was rejected: $attempt", attempt.has("error"))
+            assertTrue("Sharp view lost detail: $attempt", attempt.getDouble("detail_ratio") > 0.9)
+            assertEquals(2, result.acceptedFrameCount)
+        } finally {
+            print.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testMotionBlurIsJudgedOnRegisteredPixels() {
+        val print = multiscalePrint()
+        val frames = listOf(
+            CaptureFrameLoader.LoadedFrame(0, view(print, 60, 60, 640), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(1, motionBlurred(view(print, 66, 54, 640), 2), 1.0, 8),
+            CaptureFrameLoader.LoadedFrame(2, motionBlurred(view(print, 52, 68, 640), 9), 1.0, 8),
+        )
+        var result: BurstRegistration.Result? = null
+        try {
+            result = BurstRegistration.register(frames)
+            val attempts = (0 until result.report.length()).map(result.report::getJSONObject).associateBy { it.getInt("frame") }
+            val heavy = attempts.getValue(2)
+            Log.i("KirschQualityTest", "blur_attempts=${attempts.values}")
+            // The sharp view and the slightly blurred one register either way
+            // round, whichever the reference choice prefers.
+            for (frame in 0..1) assertFalse("View $frame was rejected: ${attempts[frame]}", attempts.getValue(frame).has("error"))
+            assertEquals("frame_too_blurred", heavy.getString("error"))
+            assertTrue("Blur was not measured after registration: $heavy", heavy.getDouble("detail_ratio") < 0.8)
+            assertEquals(2, result.acceptedFrameCount)
+        } finally {
+            print.release()
+            result?.aligned?.forEach(Mat::release)
+            result?.validMasks?.forEach(Mat::release)
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
     fun testRejectedViewsAreReplacedUntilTheViewBudgetIsMet() {
         val print = largeTexture()
         // The reference follows a rejected view, so its position among the
@@ -707,8 +764,57 @@ class ImagingQualityTest : InstrumentationTestCase() {
         return Mat(360, 360, CvType.CV_8UC3).also { it.put(0, 0, pixels) }
     }
 
-    private fun view(print: Mat, x: Int, y: Int): Mat {
-        val window = print.submat(y, y + 320, x, x + 320)
+    /** A colour print with detail at several scales, so features survive blur that removes fine detail. */
+    private fun multiscalePrint(): Mat {
+        val random = Random(29)
+        val side = 760
+        val sum = Mat.zeros(side, side, CvType.CV_32FC1)
+        val layer = Mat(side, side, CvType.CV_32FC1)
+        val values = FloatArray(side * side)
+        try {
+            for ((sigma, weight) in listOf(0.0 to 0.6, 1.2 to 1.0, 3.0 to 1.4, 8.0 to 2.0)) {
+                for (index in values.indices) values[index] = random.nextGaussian().toFloat()
+                layer.put(0, 0, values)
+                if (sigma > 0) Imgproc.GaussianBlur(layer, layer, org.opencv.core.Size(0.0, 0.0), sigma)
+                val mean = org.opencv.core.MatOfDouble()
+                val deviation = org.opencv.core.MatOfDouble()
+                Core.meanStdDev(layer, mean, deviation)
+                Core.scaleAdd(layer, weight / deviation.toArray()[0], sum, sum)
+                mean.release()
+                deviation.release()
+            }
+            val gray = Mat()
+            sum.convertTo(gray, CvType.CV_8UC1, 14.0, 120.0)
+            val print = Mat()
+            Imgproc.cvtColor(gray, print, Imgproc.COLOR_GRAY2BGR)
+            gray.release()
+            for (index in 0 until 30) {
+                val color = Scalar(random.nextInt(220).toDouble(), random.nextInt(220).toDouble(), random.nextInt(220).toDouble())
+                Imgproc.putText(
+                    print, "K$index", Point(random.nextInt(680).toDouble(), 40.0 + random.nextInt(700)),
+                    Imgproc.FONT_HERSHEY_SIMPLEX, 0.6 + random.nextDouble(), color, 2, Imgproc.LINE_AA,
+                )
+            }
+            return print
+        } finally {
+            sum.release()
+            layer.release()
+        }
+    }
+
+    /** Horizontal motion blur of [length] pixels, applied in place. */
+    private fun motionBlurred(image: Mat, length: Int): Mat {
+        val kernel = Mat(1, length, CvType.CV_32FC1, Scalar.all(1.0 / length))
+        try {
+            Imgproc.filter2D(image, image, -1, kernel)
+            return image
+        } finally {
+            kernel.release()
+        }
+    }
+
+    private fun view(print: Mat, x: Int, y: Int, side: Int = 320): Mat {
+        val window = print.submat(y, y + side, x, x + side)
         return try {
             window.clone()
         } finally {

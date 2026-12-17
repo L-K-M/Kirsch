@@ -21,6 +21,39 @@ crash), **[S2]** significant (quality, performance or UX cost a user notices),
 
 ---
 
+## 2026-12-17 blur gate follow-up
+
+The 0.6 sharpness ratio from the previous section was applied before
+registration. Its score samples nine fixed patches, so it also changes
+with framing and with where the glare falls. The real acquisitions from
+that section were deleted when the app was uninstalled on 2026-12-17, so
+the new evidence is synthetic. The sweeps use a procedural print at
+3344 × 3072, YUV 4:2:0 sensor noise, moving glare and horizontal motion
+blur. No user photos were used.
+
+- **Cause:** for equally sharp views, the score ratio ranged from 0.78 to
+  1.21 as framing and glare changed. Two pixels of blur gave 0.47 to 0.66,
+  so the gate rejected sharp views as well as blurred ones.
+- **Correction:** registration now compares each registered view with the
+  reference on the same pixels. The comparison uses half resolution,
+  removes the sensor noise estimate, and skips saturated pixels and pixels
+  whose low-pass brightness differs by more than 12. The new ratio was
+  0.977 for every sharp view, whatever the glare position or framing. With
+  blur it fell to 0.943, 0.913, 0.873, 0.826, 0.729, 0.643 and 0.524 at 1,
+  2, 3, 4, 6, 8 and 12 pixels. On the same sweeps, the 0.6 gate on the
+  pre-#57 score sat between 4 and 4.5 pixels. Views now need a ratio of at
+  least 0.8, which keeps that tolerance. The pre-registration score only
+  skips views below 0.1 of the reference, about 12 pixels of blur. When
+  fewer than 5% of the half-resolution pixels can be compared, the view is
+  kept, because it already passed every geometry gate.
+- **Evidence:** a native regression puts saturated glare over the scoring
+  patches. Its score ratio was 0.48, which the old gate rejected, and its
+  detail ratio is 0.995. A second regression rejects 9 pixels of motion
+  blur with a ratio of 0.667 and accepts 2 pixels. In the earlier private
+  replays, views with score ratios from 0.30 to 0.59 registered and fused,
+  and edge gradients matched the reference. Real sweeps have not been
+  replayed with the new check yet.
+
 ## 2026-12-17 single-photo fallback follow-up
 
 Three of four GRL-AL10 sweeps captured on 2026-12-17, and one of two on
