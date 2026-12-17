@@ -11,6 +11,7 @@
     <string name="framing_hint">Fit the whole photo inside the frame</string>
     <string name="sweep_hold_still">Hold still for the first shot</string>
     <string name="sweep_hint">Move slowly in circles to fill the ring</string>
+    <string name="sweep_slow_down">Move more slowly to keep shots sharp</string>
     <string name="shutter_description">Scan the photo</string>
     <string name="library_button">Scans</string>
     <string name="settings_button">Settings</string>
