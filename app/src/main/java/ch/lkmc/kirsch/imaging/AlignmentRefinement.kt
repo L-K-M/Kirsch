@@ -73,6 +73,9 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
 
         /** Passes stop once nine in ten points track and the residual is this small. */
         private const val GOOD_ENOUGH_P90_PIXELS = 0.5
+
+        /** A pass may lose this share of tracked points and still count. */
+        private const val TRACKED_SHARE_SLACK = 0.05
         private const val STRIP_ROWS = 64
         private const val MAP_STEP = 8
     }
@@ -89,12 +92,14 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
     /**
      * [homographyOnly] measures the plain homography warp, [corrected] the
      * returned pixels when the correction was applied. Both are null when
-     * the view had too few measurable points.
+     * the view had too few measurable points or [failure] stopped the
+     * measurement.
      */
-    class Outcome(val homographyOnly: Measurement?, val corrected: Measurement?) {
+    class Outcome(val homographyOnly: Measurement?, val corrected: Measurement?, val failure: String? = null) {
         val final: Measurement? get() = corrected ?: homographyOnly
 
         fun toJson(): Any {
+            if (failure != null) return JSONObject().put("error", failure)
             val measured = final ?: return JSONObject.NULL
             return measured.toJson().put("corrected", corrected != null)
                 .also { json -> if (corrected != null) json.put("homography_only", homographyOnly?.toJson()) }
@@ -118,91 +123,143 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
             return Measurement(points, tracked, percentile(residuals, 0.5), percentile(residuals, 0.9))
         }
 
-        private fun percentile(sorted: List<Double>, fraction: Double): Double =
-            sorted[min(sorted.size - 1, (fraction * (sorted.size - 1) + 0.5).toInt())]
+        /** Residuals in half-resolution pixels, keyed by grid position. */
+        fun residualsByPoint(): Map<Long, Double> = (0 until tracked).associate { index ->
+            key(x[index], y[index]) to hypot(dx[index].toDouble(), dy[index].toDouble())
+        }
+
+        companion object {
+            fun key(x: Float, y: Float): Long = (x.toLong() shl 32) or y.toLong()
+
+            fun percentile(sorted: List<Double>, fraction: Double): Double =
+                sorted[min(sorted.size - 1, (fraction * (sorted.size - 1) + 0.5).toInt())]
+        }
     }
 
-    private val referenceHalf = Mat()
+    // Held for the whole registration, so everything kept is 8 bit.
     private val referenceHighPass = Mat()
     private val referenceClipped = Mat()
-    private val texture = Mat()
+    private val textured = Mat()
+    // pyrDown's output size.
+    private val halfSize = Size(((referenceGray.cols() + 1) / 2).toDouble(), ((referenceGray.rows() + 1) / 2).toDouble())
     private val criteria = TermCriteria(TermCriteria.COUNT + TermCriteria.EPS, 30, 0.01)
 
     init {
+        val referenceHalf = Mat()
+        val texture = Mat()
         try {
             Imgproc.pyrDown(referenceGray, referenceHalf)
+            check(referenceHalf.size() == halfSize)
             highPass(referenceHalf, referenceHighPass)
             clipped(referenceHalf, referenceClipped)
             Imgproc.cornerMinEigenVal(referenceHighPass, texture, WINDOW)
+            Imgproc.threshold(texture, texture, MINIMUM_TEXTURE, 255.0, Imgproc.THRESH_BINARY)
+            texture.convertTo(textured, CvType.CV_8U)
         } catch (error: Throwable) {
             close()
             throw error
+        } finally {
+            referenceHalf.release()
+            texture.release()
         }
     }
 
     /**
-     * Warps [source] (BGR, already gain-matched) into reference coordinates
-     * with [homography] (source to reference) and, when it measurably helps,
-     * the residual correction. Fills [warped] and [valid], where 255 marks
+     * Measures how well [warped], the homography-only warp of [source]
+     * (BGR, already gain-matched) with [homography] (source to reference),
+     * lines up with the reference, and replaces [warped] and [valid] with
+     * the corrected warp when a correction measurably helps. [valid] marks
      * pixels whose whole interpolation footprint lies inside [source].
+     *
+     * A failure while measuring keeps the homography-only warp and is
+     * reported in the outcome instead of ending registration.
      */
-    fun align(source: Mat, homography: Mat, size: Size, warped: Mat, valid: Mat): Outcome {
-        val forward = DoubleArray(9).also { homography.get(0, 0, it) }
-        val inverse = invert(forward)
-        // Half-resolution pixel x sits at full-resolution 2x after pyrDown.
-        val halfInverse = inverse.copyOf().also {
-            it[2] *= 0.5
-            it[5] *= 0.5
-            it[6] *= 2.0
-            it[7] *= 2.0
-        }
+    fun refine(source: Mat, homography: Mat, warped: Mat, valid: Mat): Outcome {
+        val size = warped.size()
         val sourceGray = Mat()
         val sourceHalf = Mat()
+        var overwriting = false
         try {
+            val forward = DoubleArray(9).also { homography.get(0, 0, it) }
+            val inverse = invert(forward)
+            // Half-resolution pixel x sits at full-resolution 2x after pyrDown.
+            val halfInverse = inverse.copyOf().also {
+                it[2] *= 0.5
+                it[5] *= 0.5
+                it[6] *= 2.0
+                it[7] *= 2.0
+            }
             Imgproc.cvtColor(source, sourceGray, Imgproc.COLOR_BGR2GRAY)
             Imgproc.pyrDown(sourceGray, sourceHalf)
             sourceGray.release()
             val before = measureWarp(sourceHalf, halfInverse, null)
+            val homographyOnly = before.measurement() ?: return Outcome(null, null)
+            var best = before
+            var bestField: Field? = null
             var field: Field? = null
-            var after = before
-            if (before.points >= MINIMUM_POINTS) {
-                for (pass in 0 until PASSES) {
-                    val residual = after.measurement()?.p90Pixels
-                    if (residual != null && after.tracked >= 0.9 * after.points && residual <= GOOD_ENOUGH_P90_PIXELS) break
-                    field = Field.fit(after, field, referenceHalf.cols(), referenceHalf.rows()) ?: break
-                    after = measureWarp(sourceHalf, halfInverse, field)
+            for (pass in 0 until PASSES) {
+                if (goodEnough(best)) break
+                // Too few tracked points cannot describe the whole view.
+                if (best.tracked < best.points * MINIMUM_TRACKED_FRACTION) break
+                field = Field.fit(best, field, halfSize.width.toInt(), halfSize.height.toInt()) ?: break
+                val next = measureWarp(sourceHalf, halfInverse, field)
+                if (!improves(next, best)) break
+                best = next
+                bestField = field
+            }
+            val corrected = best.measurement()
+            if (bestField == null || corrected == null) return Outcome(homographyOnly, null)
+            overwriting = true
+            remap(source, inverse, bestField, 2.0, size, warped, valid)
+            return Outcome(homographyOnly, corrected)
+        } catch (error: Exception) {
+            if (overwriting) {
+                // A partly written correction must not mix with the plain warp.
+                Imgproc.warpPerspective(source, warped, homography, size)
+                val sourceMask = Mat(source.rows(), source.cols(), CvType.CV_8UC1, Scalar(255.0))
+                try {
+                    Imgproc.warpPerspective(sourceMask, valid, homography, size, Imgproc.INTER_LINEAR)
+                } finally {
+                    sourceMask.release()
                 }
+                Imgproc.threshold(valid, valid, 254.0, 255.0, Imgproc.THRESH_BINARY)
             }
-            val homographyOnly = before.measurement()
-            val corrected = after.measurement()
-            val beforeP90 = homographyOnly?.p90Pixels
-            val afterP90 = corrected?.p90Pixels
-            if (field != null && beforeP90 != null && afterP90 != null && afterP90 < beforeP90) {
-                remap(source, inverse, field, 2.0, size, warped, valid)
-                return Outcome(homographyOnly, corrected)
-            }
-            Imgproc.warpPerspective(source, warped, homography, size)
-            val sourceMask = Mat(source.rows(), source.cols(), CvType.CV_8UC1, Scalar(255.0))
-            try {
-                Imgproc.warpPerspective(sourceMask, valid, homography, size, Imgproc.INTER_LINEAR)
-            } finally {
-                sourceMask.release()
-            }
-            // The same interpolation footprint as the image must be wholly
-            // inside the source. Nearest masks admitted dark border mixtures.
-            Imgproc.threshold(valid, valid, 254.0, 255.0, Imgproc.THRESH_BINARY)
-            return Outcome(homographyOnly, null)
+            return Outcome(null, null, error.message ?: error.javaClass.simpleName)
         } finally {
             sourceGray.release()
             sourceHalf.release()
         }
     }
 
+    private fun goodEnough(tracks: Tracks): Boolean {
+        val residual = tracks.measurement()?.p90Pixels ?: return false
+        return tracks.tracked >= 0.9 * tracks.points && residual <= GOOD_ENOUGH_P90_PIXELS
+    }
+
+    /**
+     * A pass counts only when it keeps its share of tracked points and lowers
+     * the 90th-percentile residual on the points tracked in both passes, so a
+     * correction never wins by losing the points it misaligns.
+     */
+    private fun improves(next: Tracks, previous: Tracks): Boolean {
+        if (next.points < MINIMUM_POINTS) return false
+        val nextShare = next.tracked.toDouble() / next.points
+        val previousShare = previous.tracked.toDouble() / previous.points
+        if (nextShare < previousShare - TRACKED_SHARE_SLACK) return false
+        val nextResiduals = next.residualsByPoint()
+        val previousResiduals = previous.residualsByPoint()
+        val common = nextResiduals.keys.filter(previousResiduals::containsKey)
+        if (common.size < MINIMUM_POINTS) return false
+        val nextP90 = Tracks.percentile(common.map(nextResiduals::getValue).sorted(), 0.9)
+        val previousP90 = Tracks.percentile(common.map(previousResiduals::getValue).sorted(), 0.9)
+        return nextP90 < previousP90
+    }
+
     private fun measureWarp(sourceHalf: Mat, halfInverse: DoubleArray, field: Field?): Tracks {
         val view = Mat()
         val valid = Mat()
         try {
-            remap(sourceHalf, halfInverse, field, 1.0, referenceHalf.size(), view, valid)
+            remap(sourceHalf, halfInverse, field, 1.0, halfSize, view, valid)
             return track(view, valid)
         } finally {
             view.release()
@@ -232,16 +289,16 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
             val width = view.cols()
             val insideRow = ByteArray(width)
             val clipRow = ByteArray(width)
-            val textureRow = FloatArray(width)
+            val textureRow = ByteArray(width)
             val candidates = ArrayList<Point>()
             for (y in GRID until view.rows() - GRID step GRID) {
                 inner.get(y, 0, insideRow)
                 clip.get(y, 0, clipRow)
-                texture.get(y, 0, textureRow)
+                textured.get(y, 0, textureRow)
                 for (x in GRID until width - GRID step GRID) {
                     if (insideRow[x].toInt() == 0) continue
                     if ((clipRow[x].toInt() and 0xff) > MAXIMUM_CLIPPED_FRACTION * 255) continue
-                    if (textureRow[x] < MINIMUM_TEXTURE) continue
+                    if (textureRow[x].toInt() == 0) continue
                     candidates += Point(x.toDouble(), y.toDouble())
                 }
             }
@@ -520,9 +577,8 @@ internal class AlignmentRefinement(referenceGray: Mat) : AutoCloseable {
     }
 
     override fun close() {
-        referenceHalf.release()
         referenceHighPass.release()
         referenceClipped.release()
-        texture.release()
+        textured.release()
     }
 }

@@ -44,7 +44,7 @@ class AlignmentRefinementTest : InstrumentationTestCase() {
         val valid = Mat()
         val plain = Mat()
         try {
-            val outcome = AlignmentRefinement(referenceGray).use { it.align(view, toReference, reference.size(), aligned, valid) }
+            val outcome = AlignmentRefinement(referenceGray).use { warpAndRefine(it, view, toReference, reference.size(), aligned, valid) }
             val before = requireNotNull(outcome.homographyOnly) { "Alignment was not measurable" }
             val after = requireNotNull(outcome.corrected) { "No correction was applied: ${before.toJson()}" }
             Log.i("KirschAlignmentTest", "distortion before=${before.toJson()} after=${after.toJson()}")
@@ -71,7 +71,7 @@ class AlignmentRefinementTest : InstrumentationTestCase() {
         val aligned = Mat()
         val valid = Mat()
         try {
-            val outcome = AlignmentRefinement(referenceGray).use { it.align(other, identity, reference.size(), aligned, valid) }
+            val outcome = AlignmentRefinement(referenceGray).use { warpAndRefine(it, other, identity, reference.size(), aligned, valid) }
             val measured = requireNotNull(outcome.final)
             Log.i("KirschAlignmentTest", "unrelated=${measured.toJson()}")
             assertFalse("Unrelated content counted as aligned: ${measured.toJson()}", measured.aligned)
@@ -145,6 +145,49 @@ class AlignmentRefinementTest : InstrumentationTestCase() {
             result?.validMasks?.forEach(Mat::release)
             frames.forEach { it.bgr.release() }
         }
+    }
+
+    fun testMeasurementFailureKeepsTheHomographyWarp() {
+        val reference = texture(WIDTH, HEIGHT, 11)
+        val referenceGray = gray(reference)
+        val identity = Mat.eye(3, 3, CvType.CV_64FC1)
+        val singular = Mat.zeros(3, 3, CvType.CV_64FC1)
+        val aligned = Mat()
+        val valid = Mat()
+        val expected = Mat()
+        val difference = Mat()
+        try {
+            AlignmentRefinement(referenceGray).use { aligner ->
+                // The caller's homography-only warp, then a measurement that fails.
+                Imgproc.warpPerspective(reference, aligned, identity, reference.size())
+                aligned.copyTo(expected)
+                valid.create(reference.rows(), reference.cols(), CvType.CV_8UC1)
+                valid.setTo(Scalar(255.0))
+                val outcome = aligner.refine(reference, singular, aligned, valid)
+                assertNotNull("A singular homography was not reported", outcome.failure)
+                assertNull(outcome.final)
+                Core.absdiff(aligned, expected, difference)
+                assertEquals(0, Core.countNonZero(difference.reshape(1)))
+                assertEquals(reference.total().toInt(), Core.countNonZero(valid))
+            }
+        } finally {
+            listOf(reference, referenceGray, identity, singular, aligned, valid, expected, difference).forEach(Mat::release)
+        }
+    }
+
+    /** The registration order: the plain homography warp first, then the measurement. */
+    private fun warpAndRefine(
+        aligner: AlignmentRefinement, source: Mat, homography: Mat, size: Size, warped: Mat, valid: Mat,
+    ): AlignmentRefinement.Outcome {
+        Imgproc.warpPerspective(source, warped, homography, size)
+        val sourceMask = Mat(source.rows(), source.cols(), CvType.CV_8UC1, Scalar(255.0))
+        try {
+            Imgproc.warpPerspective(sourceMask, valid, homography, size, Imgproc.INTER_LINEAR)
+        } finally {
+            sourceMask.release()
+        }
+        Imgproc.threshold(valid, valid, 254.0, 255.0, Imgproc.THRESH_BINARY)
+        return aligner.refine(source, homography, warped, valid)
     }
 
     /** Maps print coordinates to an undistorted view: a shift, a rotation and slight perspective. */

@@ -297,20 +297,28 @@ object BurstRegistration {
             if (gain !in 0.8..1.25) return rejected("exposure_change_too_large", good.size, inliers.size)
             val normalized = Mat().also(temporary::add)
             frame.bgr.convertTo(normalized, CvType.CV_8UC3, gain)
-            val alignment = aligner.align(normalized, homography, reference.size(), warped, valid)
+            Imgproc.warpPerspective(normalized, warped, homography, reference.size())
+            val sourceMask = Mat(frame.bgr.rows(), frame.bgr.cols(), CvType.CV_8UC1, Scalar(255.0)).also(temporary::add)
+            Imgproc.warpPerspective(sourceMask, valid, homography, reference.size(), Imgproc.INTER_LINEAR)
+            // The same interpolation footprint as the image must be wholly
+            // inside the source. Nearest masks admitted dark border mixtures.
+            Imgproc.threshold(valid, valid, 254.0, 255.0, Imgproc.THRESH_BINARY)
             if (Core.countNonZero(valid) < reference.total() * 0.5) {
                 return rejected("insufficient_overlap", good.size, inliers.size)
             }
-            if (needsMeasuredAlignment && alignment.final?.aligned != true) {
-                return rejected("insufficient_inliers", good.size, inliers.size).also {
-                    it.report.put("alignment", alignment.toJson())
-                }
-            }
+            // Blur is judged before alignment, so a blurred view does not
+            // pay for the correction passes.
             val detailRatio = detail.ratio(warped, valid)
             val blurred = if (detailRatio != null) detailRatio < MatchedDetail.MINIMUM_RATIO else lowScore
             if (blurred) {
                 return rejected("frame_too_blurred", good.size, inliers.size).also {
                     it.report.put("detail_ratio", detailRatio ?: JSONObject.NULL)
+                }
+            }
+            val alignment = aligner.refine(normalized, homography, warped, valid)
+            if (needsMeasuredAlignment && alignment.final?.aligned != true) {
+                return rejected("insufficient_inliers", good.size, inliers.size).also {
+                    it.report.put("alignment", alignment.toJson())
                 }
             }
             accepted = true
