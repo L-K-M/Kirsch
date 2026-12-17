@@ -7,6 +7,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Random
 import java.util.UUID
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 import org.opencv.android.OpenCVLoader
@@ -218,6 +219,145 @@ class ImagingQualityTest : InstrumentationTestCase() {
             val error = Core.norm(print, result.image, Core.NORM_L1) / (128 * 128 * 3)
             Log.i("KirschQualityTest", "striped_glare rgb_mae=$error")
             assertTrue("White lines prevented recovery of adjacent ink: $error", error < 2.0)
+        }
+    }
+
+    fun testGlareWithoutTwoCleanViewsFadesInsteadOfEndingInBlocks() {
+        // Neighbouring reflections leave parts of the reference glare with
+        // only one clean view. That glare stays, but its boundary with the
+        // corrected area must follow the light, not a grid or square kernel.
+        val print = smoothTonePrint()
+        val views = listOf(256.0 to 256.0, 400.0 to 256.0, 256.0 to 420.0).mapIndexed { index, (x, y) ->
+            withGlare(print, Point(x, y), noiseSeed = 11 * index + 5)
+        }
+        val masks = views.map { Mat(it.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(views, masks, referenceIndex = 0)
+        val gray = Mat()
+        try {
+            Imgproc.cvtColor(result.image, gray, Imgproc.COLOR_BGR2GRAY)
+            // Single pixels where a second clean view narrowly fails the
+            // noise tolerance stay bright, as before. The median keeps cuts
+            // and removes those isolated dots.
+            Imgproc.medianBlur(gray, gray, 3)
+            val pixels = ByteArray(512 * 512)
+            gray.get(0, 0, pixels)
+            fun luma(x: Int, y: Int) = pixels[y * 512 + x].toInt() and 0xff
+            var hardSteps = 0
+            for (y in 120 until 392) for (x in 120 until 392) {
+                if (maxOf(abs(luma(x + 1, y) - luma(x, y)), abs(luma(x, y + 1) - luma(x, y))) >= 30) hardSteps++
+            }
+            val printCenter = print.get(220, 200)
+            val corrected = result.image.get(220, 200)
+            Log.i("KirschQualityTest", "unsupported_glare hard_steps=$hardSteps corrected=${corrected.toList()} print=${printCenter.toList()}")
+            assertTrue("Glare left behind ends in a hard cut: $hardSteps steps", hardSteps <= 20)
+            assertTrue("Glare with two clean views was not corrected", abs(corrected[1] - printCenter[1]) <= 6)
+        } finally {
+            gray.release()
+            print.release()
+            views.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
+    fun testFusionDoesNotAddNoiseToFlatPrint() {
+        val print = smoothTonePrint()
+        val shifts = listOf(0.0 to 0.0, 0.9 to -0.45, -0.63 to 0.9, 0.27 to 0.72, -0.9 to -0.36)
+        val views = shifts.mapIndexed { index, (dx, dy) -> withGlare(print, null, noiseSeed = 31 * index + 2, dx = dx, dy = dy) }
+        val masks = views.map { Mat(it.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(views, masks, referenceIndex = 0)
+        try {
+            val reference = highPassRms(views[0])
+            val fused = highPassRms(result.image)
+            Log.i("KirschQualityTest", "flat_noise reference=$reference fused=$fused")
+            assertTrue("Fusion added fine-scale noise: $fused versus $reference", fused <= reference)
+        } finally {
+            print.release()
+            views.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
+    /** Smooth photographic tones without hard edges, 512 x 512, 32-bit float BGR. */
+    private fun smoothTonePrint(): Mat {
+        val random = Random(5)
+        val print = Mat(512, 512, CvType.CV_32FC3)
+        val pixels = FloatArray(512 * 512 * 3)
+        for (y in 0 until 512) for (x in 0 until 512) {
+            val base = 70.0 + 0.18 * x + 0.08 * y
+            pixels[(y * 512 + x) * 3] = (base + 20).toFloat()
+            pixels[(y * 512 + x) * 3 + 1] = base.toFloat()
+            pixels[(y * 512 + x) * 3 + 2] = (base - 15).toFloat()
+        }
+        print.put(0, 0, pixels)
+        repeat(25) {
+            val color = Scalar(random.nextInt(60) - 30.0, random.nextInt(60) - 30.0, random.nextInt(60) - 30.0)
+            val blob = Mat.zeros(512, 512, CvType.CV_32FC3)
+            Imgproc.circle(blob, Point(random.nextInt(512).toDouble(), random.nextInt(512).toDouble()), 20 + random.nextInt(60), color, -1)
+            Imgproc.GaussianBlur(blob, blob, org.opencv.core.Size(0.0, 0.0), 12.0)
+            Core.add(print, blob, print)
+            blob.release()
+        }
+        return print
+    }
+
+    /** One 8-bit view of [print]: shifted, with an optional soft reflection, sensor noise and a YUV 4:2:0 round trip. */
+    private fun withGlare(print: Mat, glare: Point?, noiseSeed: Int, dx: Double = 0.0, dy: Double = 0.0): Mat {
+        val transform = Mat.eye(2, 3, CvType.CV_64FC1)
+        transform.put(0, 2, dx)
+        transform.put(1, 2, dy)
+        val view = Mat()
+        val noise = Mat(print.size(), CvType.CV_32FC3)
+        val bytes = Mat()
+        val yuv = Mat()
+        try {
+            Imgproc.warpAffine(print, view, transform, print.size(), Imgproc.INTER_CUBIC, Core.BORDER_REFLECT)
+            if (glare != null) {
+                val light = Mat.zeros(print.size(), CvType.CV_32FC3)
+                Imgproc.circle(light, glare, 80, Scalar.all(150.0), -1)
+                Imgproc.GaussianBlur(light, light, org.opencv.core.Size(0.0, 0.0), 20.0)
+                Core.add(view, light, view)
+                light.release()
+            }
+            Core.setRNGSeed(noiseSeed)
+            Core.randn(noise, 0.0, 1.5)
+            Core.add(view, noise, view)
+            view.convertTo(bytes, CvType.CV_8UC3)
+            Imgproc.cvtColor(bytes, yuv, Imgproc.COLOR_BGR2YUV_I420)
+            Imgproc.cvtColor(yuv, bytes, Imgproc.COLOR_YUV2BGR_I420)
+            return bytes.clone()
+        } finally {
+            transform.release()
+            view.release()
+            noise.release()
+            bytes.release()
+            yuv.release()
+        }
+    }
+
+    /** RMS of the detail finer than a 1.5 px Gaussian, inside a 16 px border. */
+    private fun highPassRms(image: Mat): Double {
+        val values = Mat()
+        val low = Mat()
+        try {
+            image.convertTo(values, CvType.CV_32F)
+            Imgproc.GaussianBlur(values, low, org.opencv.core.Size(0.0, 0.0), 1.5)
+            Core.subtract(values, low, values)
+            Core.multiply(values, values, values)
+            val inner = values.submat(16, values.rows() - 16, 16, values.cols() - 16)
+            return try {
+                kotlin.math.sqrt(Core.mean(inner).`val`.take(3).average())
+            } finally {
+                inner.release()
+            }
+        } finally {
+            values.release()
+            low.release()
         }
     }
 
