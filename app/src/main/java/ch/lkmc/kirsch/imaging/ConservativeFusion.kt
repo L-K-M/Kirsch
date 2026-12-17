@@ -4,6 +4,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.min
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -136,7 +137,6 @@ object ConservativeFusion {
         val supportedHighlights = Mat()
         val replacementWeights = Mat()
         val details = Mat()
-        var donors: GlareDonors? = null
         // After the highlight mask is complete, rows are independent, so
         // splitting the row range across workers is a pure speedup: the output
         // is byte-identical to the sequential order. Mat.get/put on disjoint
@@ -148,7 +148,7 @@ object ConservativeFusion {
             confidence.create(height, width, CvType.CV_8UC1)
             failure.create(height, width, CvType.CV_8UC1)
             supportedHighlights.create(height, width, CvType.CV_8UC1)
-            val glareDonors = GlareDonors(images, masks, referenceIndex).also { donors = it }
+            val glareDonors = GlareDonors(images, masks, referenceIndex)
             val unsupportedGlare = findSupportedHighlights(images, masks, referenceIndex, glareDonors, supportedHighlights)
             try {
                 featherTowards(unsupportedGlare, replacementWeights)
@@ -211,7 +211,6 @@ object ConservativeFusion {
             failure.release()
             throw error
         } finally {
-            donors?.release()
             supportedHighlights.release()
             replacementWeights.release()
             details.release()
@@ -223,6 +222,10 @@ object ConservativeFusion {
      * [unsupported] and ramps to 0 on it. An empty [unsupported] gives 255
      * everywhere, so supported glare that ends in clean print keeps its full
      * correction.
+     *
+     * The ramp is computed at half resolution: a full-resolution float
+     * distance map would take 48 MB at 4000 x 3000, and a 16 px ramp loses
+     * nothing at half the resolution.
      */
     private fun featherTowards(unsupported: Mat, weights: Mat) {
         if (Core.countNonZero(unsupported) == 0) {
@@ -232,15 +235,63 @@ object ConservativeFusion {
             weights.setTo(Scalar.all(255.0))
             return
         }
-        val outside = Mat()
+        val half = Mat()
         val distance = Mat()
         try {
-            Imgproc.threshold(unsupported, outside, 0.0, 255.0, Imgproc.THRESH_BINARY_INV)
-            Imgproc.distanceTransform(outside, distance, Imgproc.DIST_L2, Imgproc.DIST_MASK_PRECISE)
-            distance.convertTo(weights, CvType.CV_8U, 255.0 / UNSUPPORTED_GLARE_FEATHER)
+            val halfSize = Size(ceil(unsupported.cols() / 2.0), ceil(unsupported.rows() / 2.0))
+            Imgproc.resize(unsupported, half, halfSize, 0.0, 0.0, Imgproc.INTER_AREA)
+            // Any unsupported pixel in a 2 x 2 block counts, so the ramp
+            // never starts inside glare that stays.
+            Imgproc.threshold(half, half, 0.0, 255.0, Imgproc.THRESH_BINARY_INV)
+            Imgproc.distanceTransform(half, distance, Imgproc.DIST_L2, Imgproc.DIST_MASK_PRECISE)
+            distance.convertTo(half, CvType.CV_8U, 255.0 / (UNSUPPORTED_GLARE_FEATHER / 2))
+            Imgproc.resize(half, weights, unsupported.size(), 0.0, 0.0, Imgproc.INTER_LINEAR)
         } finally {
-            outside.release()
+            half.release()
             distance.release()
+        }
+    }
+
+    /**
+     * Keeps only the regions of [unsupported] that touch the [supported]
+     * correction. Only those border corrected pixels; a separate region
+     * would just fade correct pixels near, for example, a shadow in one
+     * view. Regions are compared on 4 x 4 blocks with one block of slack,
+     * because the density test trims a few pixels from every region's edge.
+     * A shadow within that distance of corrected glare still looks like
+     * glare without clean views, and still fades the correction beside it.
+     */
+    private fun keepTouching(unsupported: Mat, supported: Mat) {
+        if (Core.countNonZero(unsupported) == 0) return
+        val blocks = Size(ceil(unsupported.cols() / 4.0), ceil(unsupported.rows() / 4.0))
+        val small = Mat()
+        val seeds = Mat()
+        val labels = Mat()
+        val kept = Mat()
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+        try {
+            Imgproc.resize(unsupported, small, blocks, 0.0, 0.0, Imgproc.INTER_AREA)
+            Imgproc.threshold(small, small, 0.0, 255.0, Imgproc.THRESH_BINARY)
+            Imgproc.resize(supported, seeds, blocks, 0.0, 0.0, Imgproc.INTER_AREA)
+            Imgproc.threshold(seeds, seeds, 0.0, 255.0, Imgproc.THRESH_BINARY)
+            Imgproc.dilate(seeds, seeds, kernel)
+            val regions = Imgproc.connectedComponents(small, labels, 8, CvType.CV_32S)
+            val count = (blocks.width * blocks.height).toInt()
+            val labelValues = IntArray(count).also { labels.get(0, 0, it) }
+            val seedValues = ByteArray(count).also { seeds.get(0, 0, it) }
+            val touching = BooleanArray(regions)
+            for (index in 0 until count) if (seedValues[index].toInt() != 0) touching[labelValues[index]] = true
+            touching[0] = false
+            kept.create(small.size(), CvType.CV_8UC1)
+            kept.put(0, 0, ByteArray(count) { if (touching[labelValues[it]]) -1 else 0 })
+            Imgproc.resize(kept, kept, unsupported.size(), 0.0, 0.0, Imgproc.INTER_NEAREST)
+            Core.bitwise_and(unsupported, kept, unsupported)
+        } finally {
+            small.release()
+            seeds.release()
+            labels.release()
+            kept.release()
+            kernel.release()
         }
     }
 
@@ -297,8 +348,9 @@ object ConservativeFusion {
 
     /**
      * Fills [highlights] with the glare lift that may be replaced and returns
-     * a mask of strong glare that may not, because fewer than two clean views
-     * agree there. The caller releases the returned mask.
+     * a mask of glare beside it that may not, because fewer than two clean
+     * views agree there or too few views cover it. The caller releases the
+     * returned mask.
      */
     private fun findSupportedHighlights(
         images: List<Mat>, masks: List<Mat>, referenceIndex: Int, donors: GlareDonors, highlights: Mat,
@@ -308,47 +360,59 @@ object ConservativeFusion {
         val maskRows = masks.map { ByteArray(width) }
         val highlightRow = ByteArray(width)
         val donorRows = images.map { ByteArray(width) }
-        val candidates = Mat(highlights.rows(), width, CvType.CV_8UC1)
         val candidateRow = ByteArray(width)
         val sampleIndices = IntArray(images.size)
         val sampleLumas = IntArray(images.size)
-        for (row in 0 until highlights.rows()) {
-            images.forEachIndexed { index, image ->
-                image.get(row, 0, imageRows[index])
-                masks[index].get(row, 0, maskRows[index])
-                donors.excludedRow(index, row, donorRows[index])
-            }
-            for (column in 0 until width) {
-                highlightRow[column] = 0
-                candidateRow[column] = 0
-                if (maskRows[referenceIndex][column].toInt() and 0xff == 0) continue
-                val offset = column * 3
-                val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donorRows)
-                val reference = (0 until count).first { sampleIndices[it] == referenceIndex }
-                if (sampleLumas[reference] - sampleLumas[0] >= OUTLIER_SPREAD) candidateRow[column] = 0xff.toByte()
-                val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
-                if (anchor < 0) continue
-                highlightRow[column] = (sampleLumas[reference] - sampleLumas[anchor]).toByte()
-            }
-            highlights.put(row, 0, highlightRow)
-            candidates.put(row, 0, candidateRow)
-        }
-        // Requiring a completely solid patch loses reflections crossing
-        // white print detail or gaps in registration. Seek a dense core,
-        // then admit only pixels that independently passed the color and
-        // two-view tests. Thin displaced edges cannot form a core alone.
-        // Round neighbourhoods: square ones cut the corrected area into
-        // axis-aligned blocks wherever support ends inside glare.
+        val candidates = Mat()
+        val support = Mat()
         val diameter = HIGHLIGHT_SUPPORT_DIAMETER.toDouble()
         val size = Size(diameter, diameter)
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, size)
-        val fringeDiameter = 2.0 * HIGHLIGHT_FRINGE_RADIUS + 1
-        val fringe = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(fringeDiameter, fringeDiameter))
-        val support = Mat()
+        var kernel: Mat? = null
+        var fringe: Mat? = null
         try {
-            // A Gaussian over the same diameter is a round, separable density.
+            candidates.create(highlights.rows(), width, CvType.CV_8UC1)
+            for (row in 0 until highlights.rows()) {
+                images.forEachIndexed { index, image ->
+                    image.get(row, 0, imageRows[index])
+                    masks[index].get(row, 0, maskRows[index])
+                    donors.excludedRow(index, row, donorRows[index])
+                }
+                for (column in 0 until width) {
+                    highlightRow[column] = 0
+                    candidateRow[column] = 0
+                    if (maskRows[referenceIndex][column].toInt() and 0xff == 0) continue
+                    val offset = column * 3
+                    val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donorRows)
+                    // The reference is never excluded as a donor and its
+                    // mask was checked above, so it is always a sample.
+                    val reference = (0 until count).firstOrNull { sampleIndices[it] == referenceIndex } ?: continue
+                    // Registration coverage, not donor exclusion: a view
+                    // excluded for its own glare is judged by the spread.
+                    var covering = 0
+                    for (mask in maskRows) if (mask[column].toInt() != 0) covering++
+                    if (covering < MINIMUM_CLEAN_VIEWS + 1 || sampleLumas[reference] - sampleLumas[0] >= OUTLIER_SPREAD) {
+                        candidateRow[column] = 0xff.toByte()
+                    }
+                    val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
+                    if (anchor < 0) continue
+                    highlightRow[column] = (sampleLumas[reference] - sampleLumas[anchor]).toByte()
+                }
+                highlights.put(row, 0, highlightRow)
+                candidates.put(row, 0, candidateRow)
+            }
+            // Requiring a completely solid patch loses reflections crossing
+            // white print detail or gaps in registration. Seek a dense core,
+            // then admit only pixels that independently passed the color and
+            // two-view tests. Thin displaced edges cannot form a core alone.
+            // The density is a plain mean, so holes in a reflection count by
+            // area; round dilations keep the corrected area from ending in
+            // axis-aligned blocks.
+            kernel = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, size)
+            val fringeDiameter = 2.0 * HIGHLIGHT_FRINGE_RADIUS + 1
+            fringe = Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, Size(fringeDiameter, fringeDiameter))
+
             fun dense(binary: Mat) {
-                Imgproc.GaussianBlur(binary, binary, size, HIGHLIGHT_SUPPORT_DIAMETER / 4.0)
+                Imgproc.blur(binary, binary, size)
                 Imgproc.threshold(binary, binary, 255.0 * MINIMUM_HIGHLIGHT_DENSITY, 255.0, Imgproc.THRESH_BINARY)
             }
 
@@ -364,20 +428,22 @@ object ConservativeFusion {
             retainSupported(OUTLIER_SPREAD, fringe)
             retainSupported(AGREEMENT_TOLERANCE + 1, kernel)
 
-            // Strong glare that stays: dense, so thin displaced edges, where
-            // one view is darker, do not count.
+            // Glare that stays: dense, so thin displaced edges, where one
+            // view is darker, do not count, and touching the correction.
             Imgproc.threshold(highlights, support, 0.0, 255.0, Imgproc.THRESH_BINARY)
             Core.bitwise_not(support, support)
             Core.bitwise_and(candidates, support, candidates)
             dense(candidates)
+            Core.bitwise_not(support, support)
+            keepTouching(candidates, support)
             return candidates
         } catch (error: Throwable) {
             candidates.release()
             throw error
         } finally {
             support.release()
-            fringe.release()
-            kernel.release()
+            fringe?.release()
+            kernel?.release()
         }
     }
 
@@ -523,6 +589,9 @@ object ConservativeFusion {
                             val original = imageRows[referenceIndex][channel].toInt() and 0xff
                             outputRow[channel] = ((recovered * weight + original * (255 - weight) + 127) / 255).toByte()
                         }
+                        // The faded part of the output is the reference alone,
+                        // so the maps describe the correction actually applied.
+                        contributors = 1 + ((contributors - 1) * weight + 127) / 255
                     }
                 }
                 confidenceRow[column] = minOf(255, contributors * 255 / confidenceDivisor).toByte()

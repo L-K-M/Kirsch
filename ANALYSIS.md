@@ -125,14 +125,26 @@ synthetic views of a smooth-toned print with YUV 4:2:0 sensor noise.
   decided per 8-pixel cell shaped the edge of the corrected area, so the
   remaining glare ended in straight, stepped cuts. After a 3 × 3 median,
   314 pixels had luma steps of at least 30.
-- **Correction:** support uses round neighbourhoods, and donor exclusions
-  are interpolated to full resolution. Next to dense glare that stays,
-  correction fades in over 16 pixels. The same scene now has no such
-  steps. Isolated single-pixel speckle remains, as on `main`. The fade
-  leaves slightly more glare: glare-weighted RMS error rose from 42.2 to
-  45.6 in that scene. Where two clean views exist everywhere it is
-  unchanged at 4.95. On the emulator, full-size fusion took 3.0 to 4.6 s
-  before and 3.2 to 4.4 s after, within run-to-run variation.
+- **Correction:** support grows with round dilations instead of square
+  ones, and donor exclusions are interpolated from their coarse grid for
+  each pixel. Next to dense glare that stays, correction fades in over 16
+  pixels. That glare must touch the corrected area, and pixels that fewer
+  than three registered views cover count as glare that stays, so a
+  correction that ends where views stop covering fades too. The same scene
+  now has 2 such steps. Isolated single-pixel speckle remains, as on
+  `main`. The fade leaves slightly more glare. Over pixels the reference's
+  glare lifts by at least 10 levels, the RMS error against the print was
+  39.3 on `main` and is 42.1 now. Where two clean views exist everywhere
+  it went from 3.35 to 3.13. On the emulator, full-size fusion of five
+  views took 3.0 to 4.6 s on `main` and 3.4 to 4.9 s with this change;
+  single runs varied by more than that.
+- **Limits:** a shadow in one view looks like glare without two clean
+  views. Within about 4 to 8 pixels of corrected glare it still fades the
+  correction beside it; a regression checks that a shadow 12 pixels away
+  does not. Two parts of an earlier version were reverted after review: a
+  Gaussian density test (the plain mean of `main` rejects thinner
+  displaced edges) and full-resolution donor and distance maps, which
+  added about 100 MB of peak memory at 4000 × 3000.
 
 ## 2026-12-17 single-photo fallback follow-up
 

@@ -1,5 +1,6 @@
 package ch.lkmc.kirsch.imaging
 
+import kotlin.math.min
 import org.opencv.core.Core
 import org.opencv.core.Mat
 import org.opencv.core.Size
@@ -28,11 +29,22 @@ internal class GlareDonors(images: List<Mat>, masks: List<Mat>, referenceIndex: 
     private val columns = maxOf(1, width / CELL_SIZE)
     private val rows = maxOf(1, height / CELL_SIZE)
 
-    /** Full-resolution masks, 255 where a view may not donate; null for the reference. */
-    private val excluded: List<Mat?>
+    /**
+     * Per view, the blurred share (0 to 255) of each coarse cell where the
+     * view is brighter than the reference; null for the reference. Kept
+     * coarse and interpolated per row: a full-resolution mask per view
+     * would hold another 12 MB per view at 4000 x 3000.
+     */
+    private val evidence: List<ByteArray?>
+
+    // Bilinear sampling of the grid at each full-resolution column, with the
+    // pixel-centre convention of Imgproc.resize.
+    private val leftColumn = IntArray(width)
+    private val rightColumn = IntArray(width)
+    private val columnWeight = FloatArray(width)
 
     init {
-        val masksByView = MutableList<Mat?>(images.size) { null }
+        val evidenceByView = MutableList<ByteArray?>(images.size) { null }
         // Downsample the binary evidence after differencing. Averaging
         // first would cancel opposite shifts of small printed details.
         val reference = Mat()
@@ -48,29 +60,47 @@ internal class GlareDonors(images: List<Mat>, masks: List<Mat>, referenceIndex: 
                 Core.bitwise_and(brighter, masks[index], brighter)
                 Imgproc.resize(brighter, grid, Size(columns.toDouble(), rows.toDouble()), 0.0, 0.0, Imgproc.INTER_AREA)
                 Imgproc.blur(grid, grid, Size(NEIGHBORHOOD_CELLS, NEIGHBORHOOD_CELLS))
-                val mask = Mat()
-                masksByView[index] = mask
-                Imgproc.resize(grid, mask, Size(width.toDouble(), height.toDouble()), 0.0, 0.0, Imgproc.INTER_LINEAR)
-                Imgproc.threshold(mask, mask, 255.0 * MAX_OPPOSITE_FRACTION, 255.0, Imgproc.THRESH_BINARY)
+                evidenceByView[index] = ByteArray(columns * rows).also { grid.get(0, 0, it) }
             }
-        } catch (error: Throwable) {
-            masksByView.forEach { it?.release() }
-            throw error
         } finally {
             reference.release()
             brighter.release()
             grid.release()
         }
-        excluded = masksByView
+        evidence = evidenceByView
+        for (x in 0 until width) {
+            val u = ((x + 0.5) * columns / width - 0.5).coerceIn(0.0, columns - 1.0)
+            leftColumn[x] = u.toInt()
+            rightColumn[x] = min(columns - 1, leftColumn[x] + 1)
+            columnWeight[x] = (u - leftColumn[x]).toFloat()
+        }
     }
 
-    /** Copies row [y] of [frame]'s exclusion mask into [destination]; all zero for the reference. */
+    /**
+     * Writes row [y] of [frame]'s exclusion mask into [destination]: -1
+     * (255) where the view may not donate, else 0; all zero for the
+     * reference. Safe to call from several threads.
+     */
     fun excludedRow(frame: Int, y: Int, destination: ByteArray) {
-        val mask = excluded[frame]
-        if (mask == null) destination.fill(0) else mask.get(y, 0, destination)
-    }
-
-    fun release() {
-        excluded.forEach { it?.release() }
+        val grid = evidence[frame]
+        if (grid == null) {
+            destination.fill(0)
+            return
+        }
+        val v = ((y + 0.5) * rows / height - 0.5).coerceIn(0.0, rows - 1.0)
+        val top = v.toInt()
+        val bottom = min(rows - 1, top + 1)
+        val rowWeight = (v - top).toFloat()
+        val row = FloatArray(columns) { column ->
+            val upper = grid[top * columns + column].toInt() and 0xff
+            val lower = grid[bottom * columns + column].toInt() and 0xff
+            upper + (lower - upper) * rowWeight
+        }
+        val threshold = (255 * MAX_OPPOSITE_FRACTION).toFloat()
+        for (x in 0 until width) {
+            val left = row[leftColumn[x]]
+            val value = left + (row[rightColumn[x]] - left) * columnWeight[x]
+            destination[x] = if (value > threshold) -1 else 0
+        }
     }
 }

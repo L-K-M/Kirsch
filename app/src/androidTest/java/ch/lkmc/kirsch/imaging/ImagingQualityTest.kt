@@ -248,13 +248,106 @@ class ImagingQualityTest : InstrumentationTestCase() {
             }
             val printCenter = print.get(220, 200)
             val corrected = result.image.get(220, 200)
-            Log.i("KirschQualityTest", "unsupported_glare hard_steps=$hardSteps corrected=${corrected.toList()} print=${printCenter.toList()}")
+            // Between the reference's and view 1's reflections only view 2
+            // is clean: that glare must stay.
+            val kept = result.image.get(256, 330)
+            val keptReference = views[0].get(256, 330)
+            val keptPrint = print.get(256, 330)
+            Log.i(
+                "KirschQualityTest",
+                "unsupported_glare hard_steps=$hardSteps corrected=${corrected.toList()} print=${printCenter.toList()} " +
+                    "kept=${kept.toList()} reference=${keptReference.toList()} under=${keptPrint.toList()}",
+            )
             assertTrue("Glare left behind ends in a hard cut: $hardSteps steps", hardSteps <= 20)
             assertTrue("Glare with two clean views was not corrected", abs(corrected[1] - printCenter[1]) <= 6)
+            assertTrue("The test lost its unsupported glare", keptReference[1] - keptPrint[1] >= 30)
+            assertTrue("Glare with one clean view was replaced", abs(kept[1] - keptReference[1]) <= 6)
         } finally {
             gray.release()
             print.release()
             views.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
+    fun testSmallHoleInAReflectionKeepsTheCorrectionAroundIt() {
+        // Light print detail under a reflection can leave a small spot that
+        // is barely lifted. The reflection around it must still be removed.
+        val clean = Mat(96, 96, CvType.CV_8UC3, Scalar(100.0, 120.0, 140.0))
+        val reference = clean.clone()
+        Imgproc.rectangle(reference, Point(16.0, 16.0), Point(79.0, 79.0), Scalar(170.0, 190.0, 210.0), -1)
+        Imgproc.circle(reference, Point(48.0, 48.0), 3, Scalar(100.0, 120.0, 140.0), -1)
+        val images = listOf(reference, clean.clone(), clean.clone())
+        val masks = images.map { Mat(clean.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(images, masks, referenceIndex = 0)
+        try {
+            var uncorrected = 0
+            for (y in 36..60) for (x in 36..60) {
+                val radius = kotlin.math.hypot(x - 48.0, y - 48.0)
+                if (radius in 4.0..10.0 && abs(result.image.get(y, x)[1] - 120.0) > 2) uncorrected++
+            }
+            assertEquals("Glare stayed in a ring around the hole", 0, uncorrected)
+        } finally {
+            clean.release()
+            images.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
+    fun testShadowInOneViewDoesNotFadeTheCorrectionNearby() {
+        // A shadow in one view looks like glare that lacks two clean views.
+        // Apart from the reflection it must not weaken the correction.
+        val clean = Mat(96, 128, CvType.CV_8UC3, Scalar(100.0, 120.0, 140.0))
+        val reference = clean.clone()
+        Imgproc.rectangle(reference, Point(16.0, 16.0), Point(63.0, 79.0), Scalar(170.0, 190.0, 210.0), -1)
+        val shadowed = clean.clone()
+        Imgproc.rectangle(shadowed, Point(76.0, 16.0), Point(95.0, 79.0), Scalar(50.0, 70.0, 90.0), -1)
+        val images = listOf(reference, clean.clone(), clean.clone(), shadowed)
+        val masks = images.map { Mat(clean.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(images, masks, referenceIndex = 0)
+        try {
+            var uncorrected = 0
+            for (y in 20..75) for (x in 20..62) if (abs(result.image.get(y, x)[1] - 120.0) > 2) uncorrected++
+            assertEquals("A shadow 12 px away faded the correction", 0, uncorrected)
+            assertEquals("The shadowed view darkened the print", 120.0, result.image.get(48, 85)[1], 2.0)
+        } finally {
+            clean.release()
+            images.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
+    fun testCorrectionFadesWhereAViewStopsCovering() {
+        // Registration masks end in straight lines. Past the edge of both
+        // clean views only the reference remains, so no view shows the glare
+        // as an outlier there. It stays, and the correction must not end
+        // in a cut.
+        val clean = Mat(96, 128, CvType.CV_8UC3, Scalar(100.0, 120.0, 140.0))
+        val reference = clean.clone()
+        Imgproc.rectangle(reference, Point(8.0, 16.0), Point(119.0, 79.0), Scalar(170.0, 190.0, 210.0), -1)
+        val images = listOf(reference, clean.clone(), clean.clone())
+        val masks = images.map { Mat(clean.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        for (mask in masks.drop(1)) Imgproc.rectangle(mask, Point(64.0, 0.0), Point(127.0, 95.0), Scalar.all(0.0), -1)
+        val result = ConservativeFusion.fuse(images, masks, referenceIndex = 0)
+        try {
+            val row = (8..119).map { x -> result.image.get(48, x)[1] }
+            val largestStep = row.zipWithNext { a, b -> abs(b - a) }.maxOrNull() ?: 0.0
+            Log.i("KirschQualityTest", "coverage_edge row=${row.map { it.toInt() }}")
+            assertTrue("The correction ends in a cut: $largestStep", largestStep < 30)
+            assertEquals("Glare with two clean views was not corrected", 120.0, result.image.get(48, 40)[1], 2.0)
+            assertEquals("Glare with one clean view was replaced", 190.0, result.image.get(48, 72)[1], 2.0)
+        } finally {
+            clean.release()
+            images.forEach(Mat::release)
             masks.forEach(Mat::release)
             result.image.release()
             result.confidence.release()
