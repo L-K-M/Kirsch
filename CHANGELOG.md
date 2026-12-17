@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain after capture when moving too fast or an unfinished sweep affected the scan.
+- Keep the automatic shutter at or below one frame at 30 fps during sweeps on cameras without manual exposure.
 - Try other captured sweep views when the first views fail registration, instead of saving a single photo.
 - Ship the license notices of OpenCV, the libraries it links statically, LLVM libc++ and the Kotlin standard library, shown under Settings > Open-source licenses.
 - Keep Save to Photos visible outside scrolling review controls and clear of system bars, including after corner correction and with large text.

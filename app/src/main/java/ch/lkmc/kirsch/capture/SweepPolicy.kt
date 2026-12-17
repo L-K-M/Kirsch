@@ -82,6 +82,8 @@ class SweepPolicy(
         /** Position of this observation relative to the sweep origin, in analysis pixels. */
         val positionX: Double,
         val positionY: Double,
+        /** False when this frame's shift was not trusted, so the position did not move. */
+        val validMotion: Boolean = true,
     )
 
     private val directionTarget = settings.directionReachFraction * frameWidth
@@ -189,6 +191,7 @@ class SweepPolicy(
             endedEarly = endedEarly,
             positionX = positionX,
             positionY = positionY,
+            validMotion = validMotion,
         )
     }
 }

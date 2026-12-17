@@ -58,6 +58,8 @@
     <string name="review_uncropped_saved_warning">The print edges were not detected. This saved version includes the camera frame.</string>
     <string name="review_fusion_warning">Glare removal could not combine the views. Your sharpest captured photo was kept. Check for reflections before saving.</string>
     <string name="review_fusion_saved_warning">Glare removal could not combine the views. This saved version uses one captured photo.</string>
+    <string name="review_advice_move_slower">Some photos were blurred because the phone moved quickly for this light. Next time, move more slowly or add light.</string>
+    <string name="review_advice_finish_sweep">The sweep timed out before the ring was complete, so some reflections may remain. Next time, move a little farther in each direction.</string>
     <string name="loading_scan">Loading your scan…</string>
     <string name="review_load_failed">Could not show the finished scan: %1$s. Reopen it from Scans to try again.</string>
     <string name="loading_save_versions">Loading saved versions…</string>

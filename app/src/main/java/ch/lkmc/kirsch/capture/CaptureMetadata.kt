@@ -55,6 +55,9 @@ object CaptureMetadata {
         .put("ae_mode", result.get(CaptureResult.CONTROL_AE_MODE))
         .put("awb_mode", result.get(CaptureResult.CONTROL_AWB_MODE))
         .put("af_mode", result.get(CaptureResult.CONTROL_AF_MODE))
+        .put("ae_target_fps_range", result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)?.let {
+            JSONArray(listOf(it.lower, it.upper))
+        })
         .put("black_level_lock", result.get(CaptureResult.BLACK_LEVEL_LOCK))
         .put("color_correction_gains", floatArray(result.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let {
             floatArrayOf(it.red, it.greenEven, it.greenOdd, it.blue)
@@ -116,6 +119,14 @@ object CaptureMetadata {
                 JSONArray(fpsRanges.map { range -> JSONArray(listOf(range.lower, range.upper)) }),
             )
     }
+
+    fun sweepOutcomeJson(motion: SweepMotion.Summary, endedEarly: Boolean): JSONObject = JSONObject()
+        .put("ended_early", endedEarly)
+        .put("motion_frames", motion.frames)
+        .put("motion_frames_too_fast", motion.framesTooFast)
+        .put("motion_blur_limit_px", motion.blurLimitPixels)
+        .put("motion_blur_max_px", motion.maximumBlurPixels)
+        .put("exposure_ns", motion.lastExposureNs ?: JSONObject.NULL)
 
     fun sweepPositionJson(position: SweepFramePosition): JSONObject = JSONObject()
         .put("x", position.x)

@@ -138,12 +138,14 @@ class ScanProcessor(private val context: Context) {
             require(Imgcodecs.imwrite(confidenceFile.absolutePath, confidence)) { "Confidence export failed" }
             require(Imgcodecs.imwrite(failureFile.absolutePath, failure)) { "Failure export failed" }
             sixteenBit.release()
+            val advice = JSONArray(captureAdvice(captureRecord, registrationReport, usedFusion).map { it.manifestValue })
             val reportFile = File(root, "processing-report.json")
             val report = JSONObject()
                 .put("capture_id", captureId)
                 .put("processor", "opencv-orb-magsac-conservative-v4")
                 .put("used_fusion", usedFusion)
                 .put("fusion_failure", fusionFailure)
+                .put("capture_advice", advice)
                 .put("reference_frame", frames[referenceIndex].index)
                 .put("auto_crop_detected", detectedQuads.isNotEmpty())
                 .put("registration", registrationReport)
@@ -171,6 +173,7 @@ class ScanProcessor(private val context: Context) {
                 .put("source_retained", true)
                 .put("used_fusion", usedFusion)
                 .put("fusion_failure", fusionFailure)
+                .put("capture_advice", advice)
                 .put("auto_crop_detected", detectedQuads.isNotEmpty())
                 .put("working_intrinsics", intrinsics?.toJson())
                 .put("output_rotation_quarter_turns", outputQuarterTurns)
@@ -206,6 +209,21 @@ class ScanProcessor(private val context: Context) {
     }
 
     fun scanRoot(): File = File(context.getExternalFilesDir("scans") ?: context.filesDir, "product")
+
+    /** Captures from before sweep outcomes were recorded get no advice. */
+    private fun captureAdvice(captureRecord: JSONObject, registration: JSONArray, usedFusion: Boolean): List<CaptureAdvice> {
+        val outcome = captureRecord.optJSONObject("extensions")?.optJSONObject("sweep_outcome") ?: return emptyList()
+        val blurRejections = (0 until registration.length()).count {
+            registration.optJSONObject(it)?.optString("error") == "frame_too_blurred"
+        }
+        return CaptureAdvice.of(
+            motionFrames = outcome.optInt("motion_frames"),
+            framesTooFast = outcome.optInt("motion_frames_too_fast"),
+            endedEarly = outcome.optBoolean("ended_early"),
+            blurRejections = blurRejections,
+            usedFusion = usedFusion,
+        )
+    }
 
     private fun singleFrame(image: Mat, fusionFailed: Boolean): ConservativeFusion.Result =
         ConservativeFusion.Result(
