@@ -7,6 +7,30 @@ import org.junit.Test
 
 class SweepPolicyTest {
     @Test
+    fun retainsOneMuchSharperViewWhenThePhoneSettlesAfterTheShutterTap() {
+        val policy = policy()
+        policy.observe(0.0, 0.0, 20.0, 0L)
+        assertFalse(policy.observe(0.1, 0.0, 21.0, 1L).keep)
+        val settled = policy.observe(0.0, 0.0, 80.0, 2L)
+        assertTrue(settled.keep)
+        assertEquals(2, settled.keptCount)
+        assertFalse(policy.observe(0.0, 0.0, 160.0, 3L).keep)
+        assertFalse(settled.complete)
+    }
+
+    @Test
+    fun keepsTheSharpFrameThatActuallyCrossesTheLastTarget() {
+        val policy = policy()
+        val almost = sweep(policy, listOf(27.0 to 0.0, -54.0 to 0.0, 27.0 to 27.0, 0.0 to -52.0))
+        assertFalse(almost.complete)
+        assertFalse(policy.observe(0.0, -1.0, 1.0, 200_000_000L).keep)
+        val sharp = policy.observe(0.0, 0.0, 100.0, 240_000_000L)
+        assertTrue(sharp.keep)
+        assertTrue(sharp.complete)
+        assertFalse(sharp.endedEarly)
+    }
+
+    @Test
     fun unreliableTrackingCannotInventDirectionalCoverage() {
         val policy = policy()
         policy.observe(0.0, 0.0, 100.0, 0L)

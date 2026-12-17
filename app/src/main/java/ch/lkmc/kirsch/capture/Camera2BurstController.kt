@@ -55,6 +55,7 @@ class Camera2BurstController(
     private class SweepSession(
         val generation: Long,
         val captureId: String,
+        val outputQuarterTurns: Int?,
         val analyzer: SweepFrameAnalyzer,
         val policy: SweepPolicy,
     ) {
@@ -108,6 +109,7 @@ class Camera2BurstController(
         val generation: Long,
         val printId: String,
         val captureId: String,
+        val outputQuarterTurns: Int?,
         val convergenceDeadlineElapsedNs: Long,
         val warnings: MutableList<String> = mutableListOf(),
         var lockStarted: Boolean = false,
@@ -202,6 +204,7 @@ class Camera2BurstController(
             val sensorOrientation = runCatching {
                 cameraManager.getCameraCharacteristics(currentConfig.cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION)
             }.getOrNull() ?: currentConfig.characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION)
+            val outputQuarterTurns = CaptureOrientation.clockwiseQuarterTurns(sensorOrientation, displayRotation)
             val writer = try {
                 CapturePackageWriter(
                     context,
@@ -213,9 +216,7 @@ class Camera2BurstController(
                     cameraJson(currentConfig)
                         .put("capture_display_rotation_degrees", displayRotation * 90)
                         .put("capture_sensor_orientation_degrees", sensorOrientation)
-                        .put("capture_output_rotation_quarter_turns", CaptureOrientation.clockwiseQuarterTurns(
-                            sensorOrientation, displayRotation,
-                        )),
+                        .put("capture_output_rotation_quarter_turns", outputQuarterTurns),
                     requestedProfile,
                 )
             } catch (error: Exception) {
@@ -241,11 +242,16 @@ class Camera2BurstController(
                 generation = generation,
                 printId = normalizedPrintId,
                 captureId = captureId,
+                outputQuarterTurns = outputQuarterTurns,
                 convergenceDeadlineElapsedNs =
                     SystemClock.elapsedRealtimeNanos() + LOCK_TIMEOUT_MS * 1_000_000,
             )
             listener.onBusyChanged(true)
-            status("Waiting for preview 3A convergence")
+            if (requestedProfile.sweep) {
+                listener.onSweepProgress(0f, 0, FloatArray(4))
+            } else {
+                status("Waiting for preview 3A convergence")
+            }
             latestPreviewResult?.let(::maybeBeginThreeALock)
             cameraHandler.postDelayed({
                 val plan = lockPlan
@@ -511,7 +517,7 @@ class Camera2BurstController(
         if (plan.lockStarted || lockPlan?.captureId != plan.captureId) return
         plan.lockStarted = true
         plan.lockDeadlineElapsedNs = SystemClock.elapsedRealtimeNanos() + LOCK_TIMEOUT_MS * 1_000_000
-        status("Locking exposure, white balance, and focus")
+        if (!requestedProfile.sweep) status("Locking exposure, white balance, and focus")
         try {
             val trigger = buildLockRequest(
                 camera,
@@ -697,6 +703,7 @@ class Camera2BurstController(
         val sweep = SweepSession(
             plan.generation,
             plan.captureId,
+            plan.outputQuarterTurns,
             analyzer,
             // The profile's frame count is the single source of truth for
             // the sweep budget, so package metadata matches policy behavior.
@@ -742,8 +749,6 @@ class Camera2BurstController(
                 setTag(BurstFrameTag(plan.generation, plan.captureId, -1))
             }.build()
             sweepSession = sweep
-            status("Sweep started")
-            listener.onSweepProgress(0f, 0, FloatArray(4))
             session.setSingleRepeatingRequest(request, cameraExecutor, createSweepCallback(plan, writer, sweep))
             cameraHandler.postDelayed(
                 object : Runnable {
@@ -850,7 +855,11 @@ class Camera2BurstController(
         } else {
             image.close()
         }
-        listener.onSweepProgress(decision.progress, decision.keptCount, decision.directionProgress)
+        listener.onSweepProgress(
+            decision.progress,
+            decision.keptCount,
+            CaptureOrientation.phoneDirections(decision.directionProgress, sweep.outputQuarterTurns),
+        )
         if (decision.complete && !sweep.stopped) {
             sweep.stopped = true
             cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly) }

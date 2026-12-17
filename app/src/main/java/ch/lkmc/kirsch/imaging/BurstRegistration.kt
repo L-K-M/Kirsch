@@ -22,6 +22,8 @@ import org.opencv.imgproc.Imgproc
 object BurstRegistration {
     private const val MINIMUM_MATCHES = 12
     private const val MINIMUM_SHARPNESS_RATIO = 0.6
+    private const val MAX_PATCH_SIDE = 320
+    private const val OUTLIER_DISCOUNT = 0.75
     private const val MAXIMUM_RESIDUAL_PIXELS = 1.5
 
     data class Result(
@@ -32,23 +34,28 @@ object BurstRegistration {
         val acceptedFrameCount: Int,
     )
 
-    /** Select before registration if the caller needs a single-frame fallback. */
-    fun referenceIndex(frames: List<CaptureFrameLoader.LoadedFrame>): Int {
+    internal class Assessment(val scores: List<Double>) {
+        val referenceIndex = scores.indices.maxWith(
+            compareBy<Int> { scores[it] }.thenBy { -abs(it - scores.size / 2) },
+        )
+    }
+
+    /** Use the same native detail measurements for fallback, calibration and registration. */
+    internal fun assess(frames: List<CaptureFrameLoader.LoadedFrame>): Assessment {
         require(frames.isNotEmpty())
-        return bestReference(frames.map { sharpness(it.bgr) })
+        return Assessment(frames.map { sharpness(it.bgr) })
     }
 
     /** Consumes the input Mats, including on failure, to bound full-resolution native memory. */
-    fun register(frames: List<CaptureFrameLoader.LoadedFrame>): Result = try {
-        registerFrames(frames)
+    internal fun register(frames: List<CaptureFrameLoader.LoadedFrame>, assessment: Assessment? = null): Result = try {
+        registerFrames(frames, assessment ?: assess(frames))
     } finally {
         frames.forEach { it.bgr.release() }
     }
 
-    private fun registerFrames(frames: List<CaptureFrameLoader.LoadedFrame>): Result {
-        require(frames.isNotEmpty())
-        val scores = frames.map { sharpness(it.bgr) }
-        val referenceIndex = bestReference(scores)
+    private fun registerFrames(frames: List<CaptureFrameLoader.LoadedFrame>, assessment: Assessment): Result {
+        val scores = assessment.scores
+        val referenceIndex = assessment.referenceIndex
         val reference = frames[referenceIndex].bgr
         val orb = ORB.create(8_000)
         val matcher = DescriptorMatcher.create(DescriptorMatcher.BRUTEFORCE_HAMMING)
@@ -207,25 +214,41 @@ object BurstRegistration {
         }
     }
 
-    private fun bestReference(scores: List<Double>): Int = scores.indices.maxWith(
-        compareBy<Int> { scores[it] }.thenBy { -abs(it - scores.size / 2) },
-    )
-
     private fun sharpness(image: Mat): Double {
-        val gray = gray(image)
-        val reduced = Mat()
+        // Resizing the whole frame hides motion blur a few sensor pixels wide.
+        // Sample the middle three quarters at native scale, away from the
+        // table around the print. Smooth just enough to limit sensor noise.
+        val width = (image.cols() / 4).coerceIn(1, MAX_PATCH_SIDE)
+        val height = (image.rows() / 4).coerceIn(1, MAX_PATCH_SIDE)
+        val patchGray = Mat()
         val laplacian = Mat()
         val mean = MatOfDouble()
         val deviation = MatOfDouble()
+        val scores = DoubleArray(9)
         try {
-            val scale = minOf(1.0, 1_000.0 / maxOf(image.cols(), image.rows()))
-            Imgproc.resize(gray, reduced, Size(), scale, scale, Imgproc.INTER_AREA)
-            Imgproc.Laplacian(reduced, laplacian, CvType.CV_32F)
-            Core.meanStdDev(laplacian, mean, deviation)
-            return deviation.toArray()[0].let { it * it }
+            for (row in 1..3) for (column in 1..3) {
+                val x = image.cols() * column / 4 - width / 2
+                val y = image.rows() * row / 4 - height / 2
+                val patch = image.submat(y, y + height, x, x + width)
+                try {
+                    Imgproc.cvtColor(patch, patchGray, Imgproc.COLOR_BGR2GRAY)
+                } finally {
+                    patch.release()
+                }
+                Imgproc.GaussianBlur(patchGray, patchGray, Size(3.0, 3.0), 0.8)
+                Imgproc.Laplacian(patchGray, laplacian, CvType.CV_16S)
+                Core.meanStdDev(laplacian, mean, deviation)
+                scores[(row - 1) * 3 + column - 1] = deviation.toArray()[0]
+            }
+            // Limit the influence of a single high-contrast border or reflection.
+            // Keep some weight even when all the detail is in one patch.
+            scores.sort()
+            val excess = scores.last() - scores[scores.lastIndex - 1]
+            val typicalDeviation = (scores.sum() - excess * OUTLIER_DISCOUNT) / scores.size
+            // Keep the relative blur gate in variance units.
+            return typicalDeviation * typicalDeviation
         } finally {
-            gray.release()
-            reduced.release()
+            patchGray.release()
             laplacian.release()
             mean.release()
             deviation.release()

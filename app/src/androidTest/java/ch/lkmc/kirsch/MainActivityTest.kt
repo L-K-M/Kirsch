@@ -102,6 +102,18 @@ class MainActivityTest : InstrumentationTestCase() {
         assertEquals(0, reviewMonitor.hits)
     }
 
+    fun testMotionPromptWaitsForTheFirstKeptFrame() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(0f, 0, FloatArray(4))
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.sweep_hold_still), status.text.toString())
+            assertEquals(View.VISIBLE, status.visibility)
+            activity.onSweepProgress(0f, 1, FloatArray(4))
+            assertEquals(View.GONE, status.visibility)
+        }
+    }
+
     fun testOlderCompletionCannotReplaceLatestPendingReview() {
         val result = readyScan()
         val capture = File(File(directory, result.manifest.parentFile!!.name).apply { mkdirs() }, "capture.json")

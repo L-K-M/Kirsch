@@ -5,6 +5,7 @@ import ch.lkmc.kirsch.archival.ScaleAuthority
 import ch.lkmc.kirsch.archival.ScaleMeasurement
 import ch.lkmc.kirsch.geometry.PrintGeometry
 import ch.lkmc.kirsch.geometry.CameraIntrinsics
+import ch.lkmc.kirsch.imaging.scanJpegOptions
 import ch.lkmc.kirsch.scan.ScanManifestStore
 import java.io.File
 import java.security.MessageDigest
@@ -37,7 +38,7 @@ object DerivativeStore {
         require(!source.empty()) { "Unable to decode rotation source" }
         val rotated = Mat()
         val sixteenBit = Mat()
-        val options = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, 96)
+        val options = scanJpegOptions()
         val file = uniqueFile(File(root, "derivatives"), "rotated", ".jpg")
         val tiff = File(file.parentFile, file.nameWithoutExtension + ".tif")
         try {
@@ -89,7 +90,7 @@ object DerivativeStore {
             source.release()
         }
         val file = uniqueFile(File(root, "derivatives"), "restored-${recipe.id}", ".jpg")
-        val options = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, 96)
+        val options = scanJpegOptions()
         try {
             writeImageAtomically(file, output, options, "Unable to write ${recipe.label}")
         } finally {
@@ -224,7 +225,7 @@ object DerivativeStore {
         val source = Imgcodecs.imread(parent.absolutePath, Imgcodecs.IMREAD_COLOR)
         var rectified: Mat? = null
         val sixteenBit = Mat()
-        val options = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, 96)
+        val options = scanJpegOptions()
         try {
             require(!source.empty()) { "Unable to decode manual-correction source" }
             val points = validatedPoints.map { point ->

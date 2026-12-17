@@ -7,6 +7,7 @@ import ch.lkmc.kirsch.geometry.PrintGeometry
 import ch.lkmc.kirsch.imaging.BurstRegistration
 import ch.lkmc.kirsch.imaging.CaptureFrameLoader
 import ch.lkmc.kirsch.imaging.ConservativeFusion
+import ch.lkmc.kirsch.imaging.scanJpegOptions
 import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
@@ -15,7 +16,6 @@ import org.json.JSONObject
 import org.opencv.core.CvType
 import org.opencv.core.Core
 import org.opencv.core.Mat
-import org.opencv.core.MatOfInt
 import org.opencv.imgcodecs.Imgcodecs
 import org.opencv.imgproc.Imgproc
 
@@ -58,7 +58,8 @@ class ScanProcessor(private val context: Context) {
         val resources = frames.map { it.bgr }.toMutableList()
         fun own(image: Mat): Mat = image.also { resources += it }
         try {
-            val referenceIndex = BurstRegistration.referenceIndex(frames)
+            val assessment = BurstRegistration.assess(frames)
+            val referenceIndex = assessment.referenceIndex
             val intrinsics = frames[referenceIndex].intrinsics
             val sourceBitDepth = frames.maxOf(CaptureFrameLoader.LoadedFrame::sourceBitDepth)
             var registrationReport = JSONArray()
@@ -67,7 +68,7 @@ class ScanProcessor(private val context: Context) {
             val fused: ConservativeFusion.Result
             if (frames.size >= 3) {
                 val fallbackImage = own(frames[referenceIndex].bgr.clone())
-                val registration = runCatching { BurstRegistration.register(frames) }.getOrElse { error ->
+                val registration = runCatching { BurstRegistration.register(frames, assessment) }.getOrElse { error ->
                     fusionFailure = error.message ?: error.javaClass.simpleName
                     null
                 }
@@ -125,7 +126,7 @@ class ScanProcessor(private val context: Context) {
             val tiff = File(derivatives, "acquisition-master.tif")
             val confidenceFile = File(derivatives, "confidence.png")
             val failureFile = File(derivatives, "failure.png")
-            val jpegOptions = MatOfInt(Imgcodecs.IMWRITE_JPEG_QUALITY, 96).also { resources += it }
+            val jpegOptions = scanJpegOptions().also { resources += it }
             require(Imgcodecs.imwrite(preview.absolutePath, rectified, jpegOptions)) { "JPEG export failed" }
             jpegOptions.release()
             val sixteenBit = own(Mat())
@@ -137,7 +138,7 @@ class ScanProcessor(private val context: Context) {
             val reportFile = File(root, "processing-report.json")
             val report = JSONObject()
                 .put("capture_id", captureId)
-                .put("processor", "opencv-orb-magsac-conservative-v2")
+                .put("processor", "opencv-orb-magsac-conservative-v3")
                 .put("used_fusion", usedFusion)
                 .put("fusion_failure", fusionFailure)
                 .put("reference_frame", frames[referenceIndex].index)

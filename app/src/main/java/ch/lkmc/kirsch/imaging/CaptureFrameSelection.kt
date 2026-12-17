@@ -29,6 +29,13 @@ internal object CaptureFrameSelection {
                 selected.minOf { distance(observations[candidate], observations[it]) }
             }.thenBy { observations[it].sharpness }.thenBy { -it })
         }
+        // A single textured patch can inflate the capture score and push
+        // every other view below half its value. Use the remaining slots for
+        // the next sharpest frames and let registration measure the print.
+        if (selected.size < maximum) {
+            val remaining = observations.indices.filter { it !in selected }
+            selected += remaining.sortedByDescending { observations[it].sharpness }.take(maximum - selected.size)
+        }
         return selected.sorted()
     }
 

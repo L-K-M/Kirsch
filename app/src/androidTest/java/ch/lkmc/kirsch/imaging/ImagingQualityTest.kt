@@ -65,6 +65,156 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testReferenceFavorsNativePrintDetailOverBusySurroundings() {
+        // A 4 px period vanishes when a 4000 px frame is reduced to 1000.
+        // The outer strip is the tabletop entering a moving frame.
+        val width = 4000
+        val height = 1800
+        val print = Mat(height, width, CvType.CV_8UC3)
+        val row = ByteArray(width * 3) { if (it / 3 % 4 < 2) 100 else 140.toByte() }
+        repeat(height) { print.put(it, 0, row) }
+        val soft = Mat()
+        Imgproc.GaussianBlur(print, soft, org.opencv.core.Size(9.0, 9.0), 1.8)
+        for (x in 0 until 360 step 16) {
+            Imgproc.rectangle(soft, Point(x.toDouble(), 0.0), Point(x + 7.0, height - 1.0), Scalar.all(40.0), -1)
+        }
+        val frames = listOf(print, soft).mapIndexed { index, image ->
+            CaptureFrameLoader.LoadedFrame(index, image, 1.0, 8)
+        }
+        try {
+            assertEquals("Sharp native print should win over a high-contrast border", 0, BurstRegistration.assess(frames).referenceIndex)
+        } finally {
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testLowContrastDetailSurvivesOnePixelRegistrationErrors() {
+        // Small changes at fine edges fit inside the per-pixel noise tolerance.
+        // Averaging the shifted copies erases lettering and creates a second edge.
+        val images = listOf(0, 1, -1, 1, -1).map { offset ->
+            val image = Mat(128, 128, CvType.CV_8UC3, Scalar.all(120.0))
+            for (x in 8 until 120 step 4) {
+                Imgproc.line(image, Point(x + offset.toDouble(), 8.0), Point(x + offset.toDouble(), 119.0), Scalar.all(111.0))
+            }
+            image
+        }
+        checkFusion(images) { result ->
+            val error = Core.norm(images.first(), result.image, Core.NORM_L1) / (128 * 128 * 3)
+            Log.i("KirschQualityTest", "low_contrast rgb_mae=$error")
+            assertTrue("Shifted texture bled into the reference: $error", error < 0.5)
+            assertEquals(51.0, result.confidence.get(64, 64)[0])
+        }
+    }
+
+    fun testPrintWithOnlyOneDetailedRegionKeepsItsSharpFrame() {
+        val print = Mat(640, 640, CvType.CV_8UC3, Scalar.all(128.0))
+        Imgproc.putText(print, "1980", Point(263.0, 326.0), Imgproc.FONT_HERSHEY_COMPLEX, 1.2, Scalar.all(24.0), 2)
+        val soft = Mat()
+        Imgproc.GaussianBlur(print, soft, org.opencv.core.Size(11.0, 11.0), 3.0)
+        val frames = listOf(print, soft).mapIndexed { index, image -> CaptureFrameLoader.LoadedFrame(index, image, 1.0, 8) }
+        try {
+            assertEquals(0, BurstRegistration.assess(frames).referenceIndex)
+        } finally {
+            frames.forEach { it.bgr.release() }
+        }
+    }
+
+    fun testFlatPatchStillBenefitsFromMultipleViews() {
+        val images = listOf(122, 118, 120).map { Mat(64, 64, CvType.CV_8UC3, Scalar.all(it.toDouble())) }
+        checkFusion(images) { result ->
+            assertEquals(120.0, result.image.get(32, 32)[0])
+            assertEquals(255.0, result.confidence.get(32, 32)[0])
+        }
+    }
+
+    fun testGradualGlareDoesNotLeaveABrightRim() {
+        val print = Mat(160, 160, CvType.CV_8UC3, Scalar.all(105.0))
+        val reflection = print.clone()
+        val row = ByteArray(160 * 3) {
+            val lift = (64 - kotlin.math.abs(it / 3 - 80)).coerceAtLeast(0)
+            (105 + lift).toByte()
+        }
+        repeat(160) { reflection.put(it, 0, row) }
+        checkFusion(listOf(reflection, print, print.clone())) { result ->
+            val pixels = ByteArray(160 * 3)
+            result.image.get(80, 0, pixels)
+            val maxStep = (1 until 160).maxOf { x -> kotlin.math.abs((pixels[x * 3].toInt() and 255) - (pixels[(x - 1) * 3].toInt() and 255)) }
+            Log.i("KirschQualityTest", "glare_rim max_step=$maxStep")
+            assertTrue("Gradual reflection left an abrupt edge: $maxStep", maxStep <= 4)
+            assertEquals(105.0, result.image.get(80, 80)[0])
+        }
+    }
+
+    fun testMovingPatternCannotPunchHolesInThePrint() {
+        // A locally displaced region can have matching dark samples in
+        // multiple views even when the rest of the scene aligns perfectly.
+        val images = listOf(0, 13, 14, 15, 16).map { shift ->
+            val image = Mat(256, 256, CvType.CV_8UC3, Scalar.all(128.0))
+            val pixels = ByteArray(256 * 256 * 3) { index ->
+                val x = index / 3 % 256
+                val y = index / 3 / 256
+                val white = ((x + shift) / 24 + y / 24) % 2 == 0
+                if (white) 190.toByte() else 45
+            }
+            image.put(0, 0, pixels)
+            image
+        }
+        checkFusion(images) { result ->
+            val error = Core.norm(images.first(), result.image, Core.NORM_L1) / (256 * 256 * 3)
+            Log.i("KirschQualityTest", "moving_pattern rgb_mae=$error")
+            assertTrue("Dark ghosts from displaced squares: $error", error < 1.0)
+        }
+    }
+
+    fun testOffsetCopiesOfTheSameEdgeDoNotAuthorizeReplacement() {
+        val images = listOf(0, 5, 5).map { shift ->
+            val image = Mat(128, 128, CvType.CV_8UC3, Scalar.all(180.0))
+            Imgproc.rectangle(image, Point(0.0, 0.0), Point(50.0 + shift, 127.0), Scalar.all(60.0), -1)
+            image
+        }
+        checkFusion(images) { result -> assertEquals(0.0, Core.norm(images.first(), result.image, Core.NORM_INF)) }
+    }
+
+    fun testFineWhiteLinesDoNotBreakUpAReflection() {
+        // Every 7x7 area of this print contains a white line where glare
+        // produces little or no increase. The neighboring ink is recoverable.
+        val print = Mat(128, 128, CvType.CV_8UC3, Scalar.all(108.0))
+        for (y in 0 until 128 step 6) {
+            Imgproc.line(print, Point(0.0, y.toDouble()), Point(127.0, y.toDouble()), Scalar.all(255.0))
+        }
+        val reflection = print.clone()
+        val area = reflection.submat(16, 112, 16, 112)
+        Core.add(area, Scalar.all(75.0), area)
+        area.release()
+        checkFusion(listOf(reflection, print, print.clone())) { result ->
+            val error = Core.norm(print, result.image, Core.NORM_L1) / (128 * 128 * 3)
+            Log.i("KirschQualityTest", "striped_glare rgb_mae=$error")
+            assertTrue("White lines prevented recovery of adjacent ink: $error", error < 2.0)
+        }
+    }
+
+    fun testLoneDarkOutlierDoesNotHideTwoCleanViewsUnderGlare() {
+        val images = listOf(210, 40, 110, 112, 215).map { Mat(64, 64, CvType.CV_8UC3, Scalar.all(it.toDouble())) }
+        checkFusion(images) { result ->
+            assertEquals(111.0, result.image.get(32, 32)[0])
+            assertEquals(102.0, result.confidence.get(32, 32)[0])
+        }
+    }
+
+    private fun checkFusion(images: List<Mat>, check: (ConservativeFusion.Result) -> Unit) {
+        val masks = images.map { Mat(it.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val result = ConservativeFusion.fuse(images, masks, referenceIndex = 0)
+        try {
+            check(result)
+        } finally {
+            images.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            result.image.release()
+            result.confidence.release()
+            result.failure.release()
+        }
+    }
+
     fun testSmallResidualShiftsPreserveOrdinaryPrintDetail() {
         val reference = printedDetailImage()
         try {
@@ -253,7 +403,7 @@ class ImagingQualityTest : InstrumentationTestCase() {
             glare.release()
             CaptureFrameLoader.LoadedFrame(index, image, 1.0, 8)
         }
-        val referenceIndex = BurstRegistration.referenceIndex(frames)
+        val referenceIndex = BurstRegistration.assess(frames).referenceIndex
         val reference = frames[referenceIndex].bgr.clone()
         val registration = BurstRegistration.register(frames)
         val result = ConservativeFusion.fuse(registration.aligned, registration.validMasks, registration.referenceIndex, registration.acceptedFrameCount)
