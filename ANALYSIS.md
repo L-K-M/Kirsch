@@ -98,6 +98,39 @@ blur. No user photos were used.
   and edge gradients matched the reference. Real sweeps have not been
   replayed with the new check yet.
 
+## 2026-12-17 fusion artifact follow-up
+
+The next section reported two problems: flat-area noise of 1.0 to 2.2
+times the reference, and blocky light patches in one capture. The real
+acquisitions were deleted on 2026-12-17, so both were re-examined on
+synthetic views of a smooth-toned print with YUV 4:2:0 sensor noise.
+
+- **Noise:** not reproduced. Sensor noise ranged from 0.8 to 2.5 code
+  values and residual shifts went up to 0.9 px. Across that range, the
+  fine-scale noise of flat print areas fell to 0.66 to 0.99 of the
+  reference. The earlier metric took its "flat" pixels from the 40% with
+  the lowest reference gradient, and that set includes saturated glare.
+  Detail recovered under glare may therefore have counted as noise. This
+  cannot be checked without the deleted captures. A regression now checks
+  that fusion does not raise flat-area noise. Above 1.5 code values of
+  noise, fusion reduces noise only a little: noise alone then reaches
+  `DETAIL_CONTRAST`, so the 2-level agreement tolerance applies. #57 chose
+  that trade-off to preserve detail, and changing it needs real captures.
+- **Blocky patches:** reproduced with three views whose reflections sit
+  next to the reference's reflection. Where only one clean view remains,
+  the glare stays, as designed. Square support kernels and donor exclusions
+  decided per 8-pixel cell shaped the edge of the corrected area, so the
+  remaining glare ended in straight, stepped cuts. After a 3 × 3 median,
+  314 pixels had luma steps of at least 30.
+- **Correction:** support uses round neighbourhoods, and donor exclusions
+  are interpolated to full resolution. Next to dense glare that stays,
+  correction fades in over 16 pixels. The same scene now has no such
+  steps. Isolated single-pixel speckle remains, as on `main`. The fade
+  leaves slightly more glare: glare-weighted RMS error rose from 42.2 to
+  45.6 in that scene. Where two clean views exist everywhere it is
+  unchanged at 4.95. On the emulator, full-size fusion took 3.0 to 4.6 s
+  before and 3.2 to 4.4 s after, within run-to-run variation.
+
 ## 2026-12-17 single-photo fallback follow-up
 
 Three of four GRL-AL10 sweeps captured on 2026-12-17, and one of two on
