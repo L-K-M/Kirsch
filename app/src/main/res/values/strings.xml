@@ -76,6 +76,8 @@
     <string name="review_uncropped_saved_warning">Edges weren’t detected. The saved photo includes the camera frame.</string>
     <string name="review_fusion_warning">Glare removal couldn’t combine the shots. Check for reflections before saving.</string>
     <string name="review_fusion_saved_warning">This scan uses one shot. Reflections may remain.</string>
+    <string name="review_advice_move_slower">Some shots blurred because the phone moved fast for this light. Next time, move more slowly or add light.</string>
+    <string name="review_advice_finish_sweep">The sweep timed out before the ring was complete, so reflections may remain. Next time, move a little farther each way.</string>
     <string name="loading_scan">Loading your scan…</string>
     <string name="review_load_failed">Couldn’t load the scan. %1$s</string>
     <string name="loading_save_versions">Loading saved versions…</string>
