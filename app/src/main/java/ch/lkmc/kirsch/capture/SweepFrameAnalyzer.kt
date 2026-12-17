@@ -22,6 +22,8 @@ class SweepFrameAnalyzer(val analysisWidth: Int = 256) {
         val shiftY: Double,
         val sharpness: Double,
         val trackingResponse: Double = 1.0,
+        /** Pixels of the capture output per analysis pixel, to convert the shift. */
+        val capturePixelsPerAnalysisPixel: Double = 1.0,
     )
 
     private var previous: Mat? = null
@@ -99,7 +101,7 @@ class SweepFrameAnalyzer(val analysisWidth: Int = 256) {
             previousFrame?.release()
             previous = next
             current = null
-            return Measurement(shift.x, shift.y, sharpness, response[0])
+            return Measurement(shift.x, shift.y, sharpness, response[0], cropWidth.toDouble() / width)
         } finally {
             gray.release()
             current?.release()

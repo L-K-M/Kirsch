@@ -6,6 +6,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SweepExposurePolicyTest {
+    private val grlRanges = listOf(12..15, 15..15, 14..20, 20..20, 24..24, 14..25, 25..25, 14..30, 30..30)
+
+    @Test
+    fun highestLowerBoundCapsTheAutomaticShutter() {
+        assertEquals(30..30, SweepExposurePolicy.shutterCappingFpsRange(grlRanges, 33_333_333L))
+    }
+
+    @Test
+    fun rangeStaysWithinWhatTheSessionSustains() {
+        assertEquals(20..20, SweepExposurePolicy.shutterCappingFpsRange(grlRanges, 50_000_000L))
+    }
+
+    @Test
+    fun aFixedRangeNeverLowersTheFrameRateOfAnEquallyCappedRange() {
+        // [15, 15] and [15, 30] both cap the shutter at 66 ms, but only the
+        // second still runs at 30 fps in good light.
+        assertEquals(15..30, SweepExposurePolicy.shutterCappingFpsRange(listOf(15..15, 7..30, 15..30), 33_333_333L))
+        assertEquals(15..30, SweepExposurePolicy.shutterCappingFpsRange(listOf(15..30, 7..30), 33_333_333L))
+    }
+
+    @Test
+    fun withoutAFittingRangeTheDefaultIsKept() {
+        assertEquals(null, SweepExposurePolicy.shutterCappingFpsRange(listOf(30..30, 24..30), 50_000_000L))
+        assertEquals(null, SweepExposurePolicy.shutterCappingFpsRange(grlRanges, 0L))
+    }
+
     @Test
     fun indoorSweepTradesLongExposureForSensitivity() {
         val exposure = select(40_000_000L, 100)

@@ -17,6 +17,24 @@ object SweepExposurePolicy {
         if (sceneFlicker == CaptureResult.STATISTICS_SCENE_FLICKER_50HZ) TARGET_EXPOSURE_50HZ_NS
         else TARGET_EXPOSURE_NS
 
+    /**
+     * Without manual sensor control, auto exposure can lengthen the shutter
+     * to one frame at the lower bound of its target range, which
+     * TEMPLATE_PREVIEW often lets fall to 14 or 15 fps. The range with the
+     * highest lower bound that the session's streams can sustain caps the
+     * shutter, at 33 ms for a lower bound of 30 fps, and leaves brightness to
+     * the sensitivity. Among ranges with that bound, the highest upper bound
+     * keeps the frame rate. [minFrameDurationNs] is the longest minimum frame
+     * duration of the session's outputs. Returns null when no range fits.
+     */
+    fun shutterCappingFpsRange(ranges: List<IntRange>, minFrameDurationNs: Long): IntRange? {
+        if (minFrameDurationNs <= 0) return null
+        // Durations are rounded to whole nanoseconds: 33_333_333 ns is 30 fps.
+        val sustainableFps = 1_000_000_000.0 / minFrameDurationNs + 1e-3
+        return ranges.filter { it.first > 0 && it.first <= it.last && it.first <= sustainableFps }
+            .maxWithOrNull(compareBy<IntRange>({ it.first }, { it.last }))
+    }
+
     fun select(
         exposureNs: Long,
         sensitivityIso: Int,

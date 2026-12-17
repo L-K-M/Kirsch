@@ -62,6 +62,13 @@ class Camera2BurstController(
         // Accessed only by the camera handler, just like the timestamp pairer.
         val keptPositions = mutableMapOf<Long, SweepFramePosition>()
 
+        // Accessed only by the image handler, like the analyzer.
+        val motion = SweepMotion()
+
+        // Written by the camera callback from each result, read by the image handler.
+        @Volatile
+        var exposureNs: Long? = null
+
         @Volatile
         var stopped = false
     }
@@ -74,6 +81,8 @@ class Camera2BurstController(
         val captureSize: Size,
         val imageFormat: Int,
         val minFrameDurationNs: Long,
+        /** Minimum frame duration of the preview output, which shares every sweep request. */
+        val previewMinFrameDurationNs: Long,
         val maxFrameDurationNs: Long,
         val stallDurationNs: Long,
         val capabilities: Set<Int>,
@@ -131,6 +140,7 @@ class Camera2BurstController(
         // reader needs far fewer full-resolution buffers than a fixed burst.
         const val SWEEP_READER_IMAGES = 6
         const val SWEEP_FINALIZE_RECHECK_MS = 5_000L
+        const val SWEEP_WATCHDOG_MARGIN_MS = 10_000L
     }
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -384,6 +394,7 @@ class Camera2BurstController(
             captureSize = captureSize,
             imageFormat = format,
             minFrameDurationNs = map.getOutputMinFrameDuration(format, captureSize),
+            previewMinFrameDurationNs = map.getOutputMinFrameDuration(SurfaceTexture::class.java, previewSize),
             maxFrameDurationNs = characteristics.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
                 ?: Long.MAX_VALUE,
             stallDurationNs = map.getOutputStallDuration(format, captureSize),
@@ -464,6 +475,7 @@ class Camera2BurstController(
             )
             set(CaptureRequest.CONTROL_AE_LOCK, false)
             set(CaptureRequest.CONTROL_AWB_LOCK, false)
+            capAutomaticShutter(this, selected)
             setTag(PreviewTag(previewGeneration, locking = false))
         }.build()
         session.setSingleRepeatingRequest(request, cameraExecutor, previewCallback)
@@ -583,6 +595,7 @@ class Camera2BurstController(
         set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
         set(CaptureRequest.CONTROL_AE_LOCK, selected.aeLockAvailable)
         set(CaptureRequest.CONTROL_AWB_LOCK, selected.awbLockAvailable)
+        capAutomaticShutter(this, selected)
         if (selected.focusLockAvailable) {
             set(CaptureRequest.CONTROL_AF_MODE, selected.focusLockMode)
             set(CaptureRequest.CONTROL_AF_TRIGGER, afTrigger)
@@ -699,54 +712,73 @@ class Camera2BurstController(
         sweepTargetCount = -1
         sweepDroppedFrames = 0
         val analyzer = SweepFrameAnalyzer()
-        val sweep = SweepSession(
-            plan.generation,
-            plan.captureId,
-            plan.outputQuarterTurns,
-            analyzer,
-            // The profile's frame count is the single source of truth for
-            // the sweep budget, so package metadata matches policy behavior.
-            SweepPolicy(
-                analyzer.analysisWidth,
-                SweepPolicy.Settings(maxFrames = requestedProfile.frameCount),
-            ),
-        )
-        activePairer = TimestampPairer(
-            maxPendingImages = 4,
-            onPair = { image, tagged ->
-                // Kept frames are indexed in pairing order, which is
-                // timestamp order because both callbacks run on the camera
-                // handler in monotonic order.
-                val indexed = TaggedCaptureResult(
-                    tagged.tag.copy(
-                        frameIndex = sweepFrameIndex++,
-                        sweepPosition = sweep.keptPositions.remove(image.timestamp),
-                    ),
-                    tagged.result,
-                )
-                dispatchFrameWrite(writer, image, indexed)
-            },
-            onDropImage = { image ->
-                sweep.keptPositions.remove(image.timestamp)
-                image.close()
-                // A kept frame evicted before its CaptureResult arrived is a
-                // view the sweep will never persist. Left silent it would
-                // strand the target count above what can ever be written and
-                // fail the whole capture; the shortfall is recorded and the
-                // target follows it down.
-                cameraHandler.post { noteSweepImageDropped(writer, sweep) }
-            },
-        )
         try {
             session.stopRepeating()
+            var manualExposure = false
             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 // The preview stays live during the sweep so the user can
                 // keep the print framed while moving.
                 addTarget(previewSurface ?: error("Preview surface missing"))
                 addTarget(reader.surface)
-                applyLockedValues(this, selected, lockedResult)
+                manualExposure = applyLockedValues(this, selected, lockedResult)
                 setTag(BurstFrameTag(plan.generation, plan.captureId, -1))
             }.build()
+            val exposureNs = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                ?.takeIf { manualExposure }
+                ?: lockedResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            // A long shutter limits how fast the phone may move, so the sweep
+            // gets the time to cover the ring at that speed.
+            val durationNs = SweepMotion.sweepDurationNs(
+                exposureNs,
+                selected.captureSize.width,
+                SweepPolicy.Settings().directionReachFraction,
+            )
+            val sweep = SweepSession(
+                plan.generation,
+                plan.captureId,
+                plan.outputQuarterTurns,
+                analyzer,
+                // The profile's frame count is the single source of truth for
+                // the sweep budget, so package metadata matches policy behavior.
+                SweepPolicy(
+                    analyzer.analysisWidth,
+                    SweepPolicy.Settings(maxFrames = requestedProfile.frameCount, maxDurationNs = durationNs),
+                ),
+            )
+            sweep.exposureNs = exposureNs
+            activePairer = TimestampPairer(
+                maxPendingImages = 4,
+                onPair = { image, tagged ->
+                    // Kept frames are indexed in pairing order, which is
+                    // timestamp order because both callbacks run on the camera
+                    // handler in monotonic order.
+                    val indexed = TaggedCaptureResult(
+                        tagged.tag.copy(
+                            frameIndex = sweepFrameIndex++,
+                            sweepPosition = sweep.keptPositions.remove(image.timestamp),
+                        ),
+                        tagged.result,
+                    )
+                    dispatchFrameWrite(writer, image, indexed)
+                },
+                onDropImage = { image ->
+                    sweep.keptPositions.remove(image.timestamp)
+                    image.close()
+                    // A kept frame evicted before its CaptureResult arrived is a
+                    // view the sweep will never persist. Left silent it would
+                    // strand the target count above what can ever be written and
+                    // fail the whole capture; the shortfall is recorded and the
+                    // target follows it down.
+                    cameraHandler.post { noteSweepImageDropped(writer, sweep) }
+                },
+            )
+            val budgetNs = SweepExposurePolicy.motionExposureBudgetNs(lockedResult.get(CaptureResult.STATISTICS_SCENE_FLICKER))
+            if (!manualExposure && exposureNs != null && exposureNs > budgetNs) {
+                writer.addWarning(
+                    "Automatic exposure locked at ${exposureNs / 1_000} us, longer than the " +
+                        "${budgetNs / 1_000} us sweep target; this camera cannot shorten it, so speed decides blur",
+                )
+            }
             sweepSession = sweep
             session.setSingleRepeatingRequest(request, cameraExecutor, createSweepCallback(plan, writer, sweep))
             cameraHandler.postDelayed(
@@ -775,7 +807,9 @@ class Camera2BurstController(
                         }
                     }
                 },
-                BURST_TIMEOUT_MS,
+                // The policy ends the sweep at its time limit; this fires
+                // only if no frame arrives to reach that decision.
+                durationNs / 1_000_000 + SWEEP_WATCHDOG_MARGIN_MS,
             )
         } catch (error: Exception) {
             sweepSession = null
@@ -803,6 +837,7 @@ class Camera2BurstController(
             // Results keep flowing even after the sweep stops: a kept image
             // from the final frames may still be waiting for its result.
             if (!isCurrent(session)) return
+            result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0 }?.let { sweep.exposureNs = it }
             val timestamp = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
             activePairer?.addResult(
                 timestamp,
@@ -837,6 +872,13 @@ class Camera2BurstController(
             timestamp,
             measurement.trackingResponse,
         )
+        sweep.motion.observe(
+            measurement.shiftX * measurement.capturePixelsPerAnalysisPixel,
+            measurement.shiftY * measurement.capturePixelsPerAnalysisPixel,
+            timestamp,
+            sweep.exposureNs,
+            decision.validMotion,
+        )
         if (decision.keep && !sweep.stopped) {
             cameraHandler.post {
                 if (imageGeneration != generation || sweepSession !== sweep || activePairer == null) {
@@ -861,7 +903,8 @@ class Camera2BurstController(
         )
         if (decision.complete && !sweep.stopped) {
             sweep.stopped = true
-            cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly) }
+            val motion = sweep.motion.summary()
+            cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly, motion) }
         }
     }
 
@@ -892,10 +935,11 @@ class Camera2BurstController(
         }
     }
 
-    private fun finishSweep(sweep: SweepSession, keptCount: Int, endedEarly: Boolean) {
+    private fun finishSweep(sweep: SweepSession, keptCount: Int, endedEarly: Boolean, motion: SweepMotion.Summary) {
         if (sweepSession !== sweep || generation != sweep.generation) return
         val writer = activeWriter ?: return
         if (writer.captureId != sweep.captureId) return
+        writer.setSweepOutcome(CaptureMetadata.sweepOutcomeJson(motion, endedEarly))
         try {
             captureSession?.stopRepeating()
         } catch (_: CameraAccessException) {
@@ -946,19 +990,39 @@ class Camera2BurstController(
         }
     }
 
+    /**
+     * Sweeps on cameras without manual sensor control keep the automatic
+     * shutter, so its frame-rate range is the only limit on motion blur.
+     * Preview, lock and sweep requests share the range so the locked
+     * exposure is the one that converged under it. Every request carries the
+     * preview output too, so the slower of the two outputs bounds the rate.
+     */
+    private fun capAutomaticShutter(builder: CaptureRequest.Builder, selected: CameraConfig) {
+        if (!requestedProfile.sweep || selected.supportsManualSensor) return
+        val ranges = selected.characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { it.lower..it.upper }
+            .orEmpty()
+        val sessionMinFrameDurationNs = maxOf(selected.minFrameDurationNs, selected.previewMinFrameDurationNs)
+        val range = SweepExposurePolicy.shutterCappingFpsRange(ranges, sessionMinFrameDurationNs) ?: return
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(range.first, range.last))
+    }
+
+    /** Returns true when the request sets the exposure manually, false when auto exposure keeps it. */
     private fun applyLockedValues(
         builder: CaptureRequest.Builder,
         selected: CameraConfig,
         locked: TotalCaptureResult,
-    ) {
+    ): Boolean {
         disableRotateAndCrop(builder, selected)
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         var exposure = locked.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         var sensitivity = locked.get(CaptureResult.SENSOR_SENSITIVITY)
         val frameDuration = locked.get(CaptureResult.SENSOR_FRAME_DURATION)
+        var manualExposure = false
         if (selected.supportsManualSensor && exposure != null && exposure > 0 &&
             sensitivity != null && sensitivity > 0
         ) {
+            manualExposure = true
             val exposureRange = selected.characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
             val sensitivityRange = selected.characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             if (requestedProfile.sweep && exposureRange != null && sensitivityRange != null) {
@@ -994,6 +1058,7 @@ class Camera2BurstController(
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, selected.aeLockAvailable)
+            capAutomaticShutter(builder, selected)
         }
         val focusDistance = locked.get(CaptureResult.LENS_FOCUS_DISTANCE)
         val minimumFocusDistance = selected.characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
@@ -1052,6 +1117,7 @@ class Camera2BurstController(
                 CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON,
             )
         }
+        return manualExposure
     }
 
     private fun createBurstCallback(
@@ -1216,6 +1282,7 @@ class Camera2BurstController(
                 }
                 set(CaptureRequest.CONTROL_AE_LOCK, false)
                 set(CaptureRequest.CONTROL_AWB_LOCK, false)
+                capAutomaticShutter(this, selected)
             }.build()
             session.captureSingleRequest(
                 cancel,
