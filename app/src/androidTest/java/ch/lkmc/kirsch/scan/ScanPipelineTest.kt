@@ -214,6 +214,50 @@ class ScanPipelineTest : InstrumentationTestCase() {
         }
     }
 
+    fun testSweepOutcomeBecomesCaptureAdviceInTheScan() {
+        // A fast, unfinished sweep that left one usable photo gets both
+        // pieces of advice. A capture without a sweep outcome gets none.
+        assertEquals(
+            listOf("move_slower", "finish_sweep"),
+            adviceFor(JSONObject().put("ended_early", true).put("motion_frames", 40).put("motion_frames_too_fast", 12)),
+        )
+        assertEquals(emptyList<String>(), adviceFor(null))
+    }
+
+    /** Processes a one-frame capture whose manifest records [sweepOutcome], and returns the scan's advice. */
+    private fun adviceFor(sweepOutcome: JSONObject?): List<String> {
+        val context = instrumentation.targetContext
+        val captureId = "capture-test-${UUID.randomUUID()}"
+        val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+        val processor = ScanProcessor(context)
+        val product = File(processor.scanRoot(), captureId)
+        val source = Mat(64, 96, CvType.CV_8UC3, Scalar(40.0, 100.0, 170.0))
+        val yuv = Mat()
+        try {
+            Imgproc.cvtColor(source, yuv, Imgproc.COLOR_BGR2YUV_I420)
+            val bytes = ByteArray((yuv.total() * yuv.elemSize()).toInt())
+            yuv.get(0, 0, bytes)
+            val payload = File(capture, "frame.i420").apply { writeBytes(bytes) }
+            val manifest = File(capture, "capture.json").apply {
+                writeText(JSONObject().put("capture_id", captureId).put("status", "accepted").put("mode", "yuv-420-888")
+                    .put("extensions", JSONObject().put("sweep_outcome", sweepOutcome ?: JSONObject.NULL))
+                    .put("frames", JSONArray().put(JSONObject().put("frame_index", 0).put("width", 96).put("height", 64)
+                        .put("files", JSONArray().put(record(payload, "i420"))))).toString())
+            }
+            val result = processor.process(manifest)
+            assertFalse(result.usedFusion)
+            val scan = ScanManifestStore.read(result.manifest).getJSONArray("capture_advice")
+            val report = JSONObject(File(product, "processing-report.json").readText()).getJSONArray("capture_advice")
+            assertEquals(scan.toString(), report.toString())
+            return (0 until scan.length()).map(scan::getString)
+        } finally {
+            source.release()
+            yuv.release()
+            capture.deleteRecursively()
+            product.deleteRecursively()
+        }
+    }
+
     private fun assertSingleFramePipeline(captureQuarterTurns: Int?) {
         val context = instrumentation.targetContext
         val captureId = "capture-test-${UUID.randomUUID()}"

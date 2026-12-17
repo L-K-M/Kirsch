@@ -19,17 +19,20 @@ object SweepExposurePolicy {
 
     /**
      * Without manual sensor control, auto exposure can lengthen the shutter
-     * to the frame time of its target range, which TEMPLATE_PREVIEW often
-     * lets fall to 14 or 15 fps. The fastest fixed range that the capture
-     * stream can sustain caps the shutter, at 33 ms for 30 fps, and leaves
-     * brightness to the sensitivity. Returns null when no fixed range fits.
+     * to one frame at the lower bound of its target range, which
+     * TEMPLATE_PREVIEW often lets fall to 14 or 15 fps. The range with the
+     * highest lower bound that the session's streams can sustain caps the
+     * shutter, at 33 ms for a lower bound of 30 fps, and leaves brightness to
+     * the sensitivity. Among ranges with that bound, the highest upper bound
+     * keeps the frame rate. [minFrameDurationNs] is the longest minimum frame
+     * duration of the session's outputs. Returns null when no range fits.
      */
-    fun fastestFixedFpsRange(ranges: List<IntRange>, minFrameDurationNs: Long): IntRange? {
+    fun shutterCappingFpsRange(ranges: List<IntRange>, minFrameDurationNs: Long): IntRange? {
         if (minFrameDurationNs <= 0) return null
         // Durations are rounded to whole nanoseconds: 33_333_333 ns is 30 fps.
         val sustainableFps = 1_000_000_000.0 / minFrameDurationNs + 1e-3
-        return ranges.filter { it.first == it.last && it.first > 0 && it.first <= sustainableFps }
-            .maxByOrNull { it.first }
+        return ranges.filter { it.first > 0 && it.first <= it.last && it.first <= sustainableFps }
+            .maxWithOrNull(compareBy<IntRange>({ it.first }, { it.last }))
     }
 
     fun select(

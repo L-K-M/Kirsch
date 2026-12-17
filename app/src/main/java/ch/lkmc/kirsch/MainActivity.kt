@@ -214,8 +214,9 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (isFinishing || isDestroyed || !capturing) return@runOnUiThread
             if (tooFast == sweepTooFast) return@runOnUiThread
             sweepTooFast = tooFast
-            if (!sweeping) return@runOnUiThread
-            showSweepHint()
+            // Before the first view is kept the screen asks to hold still;
+            // the prompt appears, and is spoken, with the ring.
+            if (sweeping) showSweepHint()
         }
     }
 

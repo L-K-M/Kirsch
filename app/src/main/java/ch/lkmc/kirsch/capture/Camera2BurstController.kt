@@ -50,8 +50,9 @@ class Camera2BurstController(
 
         /**
          * True while the measured speed blurs views at the current shutter
-         * time, so the user should move more slowly. Reported on changes
-         * only. May be called from any thread.
+         * time, so the user should move more slowly. Reported on changes,
+         * and false again whenever a sweep stops. May be called from any
+         * thread.
          */
         fun onSweepMotion(tooFast: Boolean) {}
 
@@ -89,6 +90,8 @@ class Camera2BurstController(
         val captureSize: Size,
         val imageFormat: Int,
         val minFrameDurationNs: Long,
+        /** Minimum frame duration of the preview output, which shares every sweep request. */
+        val previewMinFrameDurationNs: Long,
         val maxFrameDurationNs: Long,
         val stallDurationNs: Long,
         val capabilities: Set<Int>,
@@ -146,6 +149,7 @@ class Camera2BurstController(
         // reader needs far fewer full-resolution buffers than a fixed burst.
         const val SWEEP_READER_IMAGES = 6
         const val SWEEP_FINALIZE_RECHECK_MS = 5_000L
+        const val SWEEP_WATCHDOG_MARGIN_MS = 10_000L
     }
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -399,6 +403,7 @@ class Camera2BurstController(
             captureSize = captureSize,
             imageFormat = format,
             minFrameDurationNs = map.getOutputMinFrameDuration(format, captureSize),
+            previewMinFrameDurationNs = map.getOutputMinFrameDuration(SurfaceTexture::class.java, previewSize),
             maxFrameDurationNs = characteristics.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
                 ?: Long.MAX_VALUE,
             stallDurationNs = map.getOutputStallDuration(format, captureSize),
@@ -716,62 +721,70 @@ class Camera2BurstController(
         sweepTargetCount = -1
         sweepDroppedFrames = 0
         val analyzer = SweepFrameAnalyzer()
-        val sweep = SweepSession(
-            plan.generation,
-            plan.captureId,
-            plan.outputQuarterTurns,
-            analyzer,
-            // The profile's frame count is the single source of truth for
-            // the sweep budget, so package metadata matches policy behavior.
-            SweepPolicy(
-                analyzer.analysisWidth,
-                SweepPolicy.Settings(maxFrames = requestedProfile.frameCount),
-            ),
-        )
-        activePairer = TimestampPairer(
-            maxPendingImages = 4,
-            onPair = { image, tagged ->
-                // Kept frames are indexed in pairing order, which is
-                // timestamp order because both callbacks run on the camera
-                // handler in monotonic order.
-                val indexed = TaggedCaptureResult(
-                    tagged.tag.copy(
-                        frameIndex = sweepFrameIndex++,
-                        sweepPosition = sweep.keptPositions.remove(image.timestamp),
-                    ),
-                    tagged.result,
-                )
-                dispatchFrameWrite(writer, image, indexed)
-            },
-            onDropImage = { image ->
-                sweep.keptPositions.remove(image.timestamp)
-                image.close()
-                // A kept frame evicted before its CaptureResult arrived is a
-                // view the sweep will never persist. Left silent it would
-                // strand the target count above what can ever be written and
-                // fail the whole capture; the shortfall is recorded and the
-                // target follows it down.
-                cameraHandler.post { noteSweepImageDropped(writer, sweep) }
-            },
-        )
         try {
             session.stopRepeating()
+            var manualExposure = false
             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 // The preview stays live during the sweep so the user can
                 // keep the print framed while moving.
                 addTarget(previewSurface ?: error("Preview surface missing"))
                 addTarget(reader.surface)
-                applyLockedValues(this, selected, lockedResult)
+                manualExposure = applyLockedValues(this, selected, lockedResult)
                 setTag(BurstFrameTag(plan.generation, plan.captureId, -1))
             }.build()
-            sweep.exposureNs = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
-                ?.takeIf { selected.supportsManualSensor }
+            val exposureNs = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
+                ?.takeIf { manualExposure }
                 ?: lockedResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            // A long shutter limits how fast the phone may move, so the sweep
+            // gets the time to cover the ring at that speed.
+            val durationNs = SweepMotion.sweepDurationNs(
+                exposureNs,
+                selected.captureSize.width,
+                SweepPolicy.Settings().directionReachFraction,
+            )
+            val sweep = SweepSession(
+                plan.generation,
+                plan.captureId,
+                plan.outputQuarterTurns,
+                analyzer,
+                // The profile's frame count is the single source of truth for
+                // the sweep budget, so package metadata matches policy behavior.
+                SweepPolicy(
+                    analyzer.analysisWidth,
+                    SweepPolicy.Settings(maxFrames = requestedProfile.frameCount, maxDurationNs = durationNs),
+                ),
+            )
+            sweep.exposureNs = exposureNs
+            activePairer = TimestampPairer(
+                maxPendingImages = 4,
+                onPair = { image, tagged ->
+                    // Kept frames are indexed in pairing order, which is
+                    // timestamp order because both callbacks run on the camera
+                    // handler in monotonic order.
+                    val indexed = TaggedCaptureResult(
+                        tagged.tag.copy(
+                            frameIndex = sweepFrameIndex++,
+                            sweepPosition = sweep.keptPositions.remove(image.timestamp),
+                        ),
+                        tagged.result,
+                    )
+                    dispatchFrameWrite(writer, image, indexed)
+                },
+                onDropImage = { image ->
+                    sweep.keptPositions.remove(image.timestamp)
+                    image.close()
+                    // A kept frame evicted before its CaptureResult arrived is a
+                    // view the sweep will never persist. Left silent it would
+                    // strand the target count above what can ever be written and
+                    // fail the whole capture; the shortfall is recorded and the
+                    // target follows it down.
+                    cameraHandler.post { noteSweepImageDropped(writer, sweep) }
+                },
+            )
             val budgetNs = SweepExposurePolicy.motionExposureBudgetNs(lockedResult.get(CaptureResult.STATISTICS_SCENE_FLICKER))
-            val lockedExposureNs = sweep.exposureNs
-            if (!selected.supportsManualSensor && lockedExposureNs != null && lockedExposureNs > budgetNs) {
+            if (!manualExposure && exposureNs != null && exposureNs > budgetNs) {
                 writer.addWarning(
-                    "Automatic exposure locked at ${lockedExposureNs / 1_000} us, longer than the " +
+                    "Automatic exposure locked at ${exposureNs / 1_000} us, longer than the " +
                         "${budgetNs / 1_000} us sweep target; this camera cannot shorten it, so speed decides blur",
                 )
             }
@@ -784,6 +797,7 @@ class Camera2BurstController(
                         if (!sweep.stopped) {
                             // The sweep never reached a completion decision.
                             sweep.stopped = true
+                            listener.onSweepMotion(false)
                             writer.addError("Sweep timeout before completion")
                             requestFinish(success = false)
                             return
@@ -803,7 +817,9 @@ class Camera2BurstController(
                         }
                     }
                 },
-                BURST_TIMEOUT_MS,
+                // The policy ends the sweep at its time limit; this fires
+                // only if no frame arrives to reach that decision.
+                durationNs / 1_000_000 + SWEEP_WATCHDOG_MARGIN_MS,
             )
         } catch (error: Exception) {
             sweepSession = null
@@ -867,8 +883,8 @@ class Camera2BurstController(
             measurement.trackingResponse,
         )
         val tooFast = sweep.motion.observe(
-            measurement.shiftX * measurement.sensorPixelsPerAnalysisPixel,
-            measurement.shiftY * measurement.sensorPixelsPerAnalysisPixel,
+            measurement.shiftX * measurement.capturePixelsPerAnalysisPixel,
+            measurement.shiftY * measurement.capturePixelsPerAnalysisPixel,
             timestamp,
             sweep.exposureNs,
             decision.validMotion,
@@ -975,6 +991,7 @@ class Camera2BurstController(
     private fun clearSweep() {
         val sweep = sweepSession ?: return
         sweep.stopped = true
+        listener.onSweepMotion(false)
         sweepSession = null
         sweepTargetCount = -1
         imageHandler.post { sweep.analyzer.release() }
@@ -993,30 +1010,35 @@ class Camera2BurstController(
      * Sweeps on cameras without manual sensor control keep the automatic
      * shutter, so its frame-rate range is the only limit on motion blur.
      * Preview, lock and sweep requests share the range so the locked
-     * exposure is the one that converged under it.
+     * exposure is the one that converged under it. Every request carries the
+     * preview output too, so the slower of the two outputs bounds the rate.
      */
     private fun capAutomaticShutter(builder: CaptureRequest.Builder, selected: CameraConfig) {
         if (!requestedProfile.sweep || selected.supportsManualSensor) return
         val ranges = selected.characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?.map { it.lower..it.upper }
             .orEmpty()
-        val range = SweepExposurePolicy.fastestFixedFpsRange(ranges, selected.minFrameDurationNs) ?: return
+        val sessionMinFrameDurationNs = maxOf(selected.minFrameDurationNs, selected.previewMinFrameDurationNs)
+        val range = SweepExposurePolicy.shutterCappingFpsRange(ranges, sessionMinFrameDurationNs) ?: return
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(range.first, range.last))
     }
 
+    /** Returns true when the request sets the exposure manually, false when auto exposure keeps it. */
     private fun applyLockedValues(
         builder: CaptureRequest.Builder,
         selected: CameraConfig,
         locked: TotalCaptureResult,
-    ) {
+    ): Boolean {
         disableRotateAndCrop(builder, selected)
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         var exposure = locked.get(CaptureResult.SENSOR_EXPOSURE_TIME)
         var sensitivity = locked.get(CaptureResult.SENSOR_SENSITIVITY)
         val frameDuration = locked.get(CaptureResult.SENSOR_FRAME_DURATION)
+        var manualExposure = false
         if (selected.supportsManualSensor && exposure != null && exposure > 0 &&
             sensitivity != null && sensitivity > 0
         ) {
+            manualExposure = true
             val exposureRange = selected.characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
             val sensitivityRange = selected.characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
             if (requestedProfile.sweep && exposureRange != null && sensitivityRange != null) {
@@ -1111,6 +1133,7 @@ class Camera2BurstController(
                 CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON,
             )
         }
+        return manualExposure
     }
 
     private fun createBurstCallback(

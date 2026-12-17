@@ -19,9 +19,11 @@ import kotlin.math.min
  * as the user's accumulated motion reaches that direction's target.
  *
  * The ring is driven exclusively by measured camera motion reported by the
- * capture controller; the guidance text is fixed, and no visual target is
- * ever placed at print corners or any other image position. Nothing shown
- * here reacts to glare or image content.
+ * capture controller, and no visual target is ever placed at print corners
+ * or any other image position. Nothing shown here reacts to glare or image
+ * content. The guidance text below the viewfinder ([MainActivity]) is fixed
+ * apart from one prompt to move more slowly, chosen from camera speed and
+ * exposure time only.
  */
 class SweepOverlayView(context: Context) : View(context) {
     enum class Mode { HIDDEN, FRAMING, SWEEPING }
