@@ -8,6 +8,7 @@ import kotlin.math.min
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
 
@@ -224,6 +225,13 @@ object ConservativeFusion {
      * correction.
      */
     private fun featherTowards(unsupported: Mat, weights: Mat) {
+        if (Core.countNonZero(unsupported) == 0) {
+            // distanceTransform has no zero pixel to measure from and
+            // returns 0 everywhere, which would disable every correction.
+            weights.create(unsupported.size(), CvType.CV_8UC1)
+            weights.setTo(Scalar.all(255.0))
+            return
+        }
         val outside = Mat()
         val distance = Mat()
         try {
