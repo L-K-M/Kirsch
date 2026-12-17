@@ -5,7 +5,6 @@
 - Measure how well sweep views line up and correct the misalignment lens distortion leaves, so views with few exact feature matches can still be combined.
 - Judge sweep blur on the registered print pixels, so moving glare and framing no longer reject sharp views.
 - Fade glare that cannot be removed into the corrected area, instead of leaving blocky light patches.
-- Ask you to move more slowly while the sweep moves too fast for the shutter.
 - Explain after capture when moving too fast or an unfinished sweep affected the scan.
 - Cap the automatic shutter during sweeps on cameras without manual exposure, at 33 ms where the camera offers a 30 fps range, and give sweeps with a longer shutter more time.
 - Try other captured sweep views when the first views fail registration, instead of saving a single photo.

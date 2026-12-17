@@ -15,8 +15,6 @@ import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
-import android.text.SpannableStringBuilder
-import android.text.style.ImageSpan
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -63,9 +61,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private lateinit var controller: Camera2BurstController
     private var resumed = false
     private var capturing = false
-    private var sweepTooFast = false
-    private var sweeping = false
-    private var hintText = 0
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
@@ -188,8 +183,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             capturing = busy
-            sweepTooFast = false
-            sweeping = false
             refreshControls()
         }
     }
@@ -203,45 +196,10 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             }
             if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.show(false)
             overlay.showSweeping()
-            sweeping = true
-            showSweepHint()
+            if (hint.text != getString(R.string.sweep_hint)) hint.setText(R.string.sweep_hint)
+            hint.show(statusChip.visibility != View.VISIBLE)
             overlay.setSweepProgress(progress, directions)
         }
-    }
-
-    override fun onSweepMotion(tooFast: Boolean) {
-        runOnUiThread {
-            if (isFinishing || isDestroyed || !capturing) return@runOnUiThread
-            if (tooFast == sweepTooFast) return@runOnUiThread
-            sweepTooFast = tooFast
-            // Before the first view is kept the screen asks to hold still;
-            // the prompt appears, and is spoken, with the ring.
-            if (sweeping) showSweepHint()
-        }
-    }
-
-    private fun showSweepHint() {
-        setHint(if (sweepTooFast) R.string.sweep_slow_down else R.string.sweep_hint, warning = sweepTooFast)
-        hint.show(statusChip.visibility != View.VISIBLE)
-    }
-
-    /**
-     * Sets the instruction under the viewfinder only when it changes, because
-     * the hint is a polite live region and screen readers speak each change.
-     * [warning] marks a prompt that needs action with the alert symbol as well
-     * as colour.
-     */
-    private fun setHint(text: Int, warning: Boolean = false) {
-        if (hintText == text) return
-        hintText = text
-        hint.text = SpannableStringBuilder().apply {
-            if (warning) {
-                append(" ", ImageSpan(symbol(R.drawable.ic_alert, R.color.gold, 20), ImageSpan.ALIGN_CENTER), 0)
-                append("  ")
-            }
-            append(getString(text))
-        }
-        hint.setTextColor(getColor(if (warning) R.color.gold else R.color.paper))
     }
 
     override fun onPreviewConfigured(width: Int, height: Int) {
@@ -314,7 +272,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             it.alpha = if (capturing) 0.45f else 1f
         }
         if (cameraReady && !capturing) overlay.showFraming() else overlay.hide()
-        setHint(R.string.framing_hint)
+        hint.setText(R.string.framing_hint)
         hint.show(cameraReady && !capturing && statusChip.visibility != View.VISIBLE)
     }
 

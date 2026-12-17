@@ -48,14 +48,6 @@ class Camera2BurstController(
          */
         fun onSweepProgress(progress: Float, keptFrames: Int, directions: FloatArray) {}
 
-        /**
-         * True while the measured speed blurs views at the current shutter
-         * time, so the user should move more slowly. Reported on changes,
-         * and false again whenever a sweep stops. Called on the camera
-         * thread, after which no true arrives for the stopped sweep.
-         */
-        fun onSweepMotion(tooFast: Boolean) {}
-
         /** Reports the active preview buffer size so the view can correct its aspect ratio. */
         fun onPreviewConfigured(width: Int, height: Int) {}
     }
@@ -72,7 +64,6 @@ class Camera2BurstController(
 
         // Accessed only by the image handler, like the analyzer.
         val motion = SweepMotion()
-        var reportedTooFast = false
 
         // Written by the camera callback from each result, read by the image handler.
         @Volatile
@@ -797,7 +788,6 @@ class Camera2BurstController(
                         if (!sweep.stopped) {
                             // The sweep never reached a completion decision.
                             sweep.stopped = true
-                            listener.onSweepMotion(false)
                             writer.addError("Sweep timeout before completion")
                             requestFinish(success = false)
                             return
@@ -882,7 +872,7 @@ class Camera2BurstController(
             timestamp,
             measurement.trackingResponse,
         )
-        val tooFast = sweep.motion.observe(
+        sweep.motion.observe(
             measurement.shiftX * measurement.capturePixelsPerAnalysisPixel,
             measurement.shiftY * measurement.capturePixelsPerAnalysisPixel,
             timestamp,
@@ -914,18 +904,7 @@ class Camera2BurstController(
         if (decision.complete && !sweep.stopped) {
             sweep.stopped = true
             val motion = sweep.motion.summary()
-            cameraHandler.post {
-                listener.onSweepMotion(false)
-                finishSweep(sweep, decision.keptCount, decision.endedEarly, motion)
-            }
-        } else if (tooFast != sweep.reportedTooFast && !sweep.stopped) {
-            sweep.reportedTooFast = tooFast
-            // Reports and the clear when a sweep stops all run on the camera
-            // thread, so a raise cannot arrive after the clear, and the frame
-            // that completes a sweep does not raise the prompt only to clear it.
-            cameraHandler.post {
-                if (!tooFast || (sweepSession === sweep && !sweep.stopped)) listener.onSweepMotion(tooFast)
-            }
+            cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly, motion) }
         }
     }
 
@@ -997,7 +976,6 @@ class Camera2BurstController(
     private fun clearSweep() {
         val sweep = sweepSession ?: return
         sweep.stopped = true
-        listener.onSweepMotion(false)
         sweepSession = null
         sweepTargetCount = -1
         imageHandler.post { sweep.analyzer.release() }

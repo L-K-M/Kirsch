@@ -23,22 +23,23 @@ class SweepMotionTest {
     }
 
     @Test
-    fun slowSweepWithALongShutterIsNotPrompted() {
+    fun slowSweepWithALongShutterIsNotCounted() {
         val motion = SweepMotion()
         motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
         // 3 px per 33 ms frame is 2.5 px of blur at 28 ms.
         motion.move(3.0, 30, 0)
-        assertFalse(motion.tooFast)
+        assertEquals(30, motion.summary().frames)
         assertEquals(0, motion.summary().framesTooFast)
     }
 
     @Test
-    fun fastSweepWithALongShutterAsksToSlowDown() {
+    fun fastSweepWithALongShutterIsCounted() {
         val motion = SweepMotion()
         motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
-        // 12 px per frame is 10 px of blur at 28 ms.
+        // 12 px per frame is 10 px of blur at 28 ms. The smoothed speed
+        // passes the 4 px limit on the second frame.
         motion.move(12.0, 10, 0)
-        assertTrue(motion.tooFast)
+        assertEquals(9, motion.summary().framesTooFast)
         assertTrue(motion.summary().maximumBlurPixels > 8.0)
     }
 
@@ -47,31 +48,18 @@ class SweepMotionTest {
         val motion = SweepMotion()
         motion.observe(0.0, 0.0, 0, 4_000_000L, validMotion = true)
         motion.move(12.0, 10, 0, exposure = 4_000_000L)
-        assertFalse(motion.tooFast)
+        assertEquals(0, motion.summary().framesTooFast)
     }
 
     @Test
-    fun promptClearsOnlyAfterSlowingDownAndAMinimumTime() {
-        val motion = SweepMotion()
-        motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
-        var timestamp = motion.move(12.0, 8, 0)
-        assertTrue(motion.tooFast)
-        // Stopping does not clear it before the 3 s minimum display time.
-        timestamp = motion.move(0.0, 60, timestamp)
-        assertTrue(motion.tooFast)
-        motion.move(0.0, 40, timestamp)
-        assertFalse(motion.tooFast)
-    }
-
-    @Test
-    fun aSingleNoisyShiftDoesNotPrompt() {
+    fun aSingleNoisyShiftIsNotCounted() {
         val motion = SweepMotion()
         motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
         var timestamp = motion.move(1.0, 10, 0)
         timestamp += frameNs
         motion.observe(9.0, 0.0, timestamp, exposureNs, validMotion = true)
         motion.move(1.0, 3, timestamp)
-        assertFalse(motion.tooFast)
+        assertEquals(0, motion.summary().framesTooFast)
     }
 
     @Test
@@ -83,7 +71,7 @@ class SweepMotionTest {
             timestamp += frameNs
             motion.observe(20.0, 0.0, timestamp, exposureNs, validMotion = false)
         }
-        assertFalse(motion.tooFast)
+        assertEquals(0, motion.summary().framesTooFast)
         assertEquals(0, motion.summary().frames)
     }
 
@@ -98,18 +86,18 @@ class SweepMotionTest {
     }
 
     @Test
-    fun aSweepJustSlowEnoughForTheShutterFinishesWithoutThePrompt() {
+    fun aSweepJustSlowEnoughForTheShutterFinishesWithoutBlurredFrames() {
         val shutter = 33_333_333L
         val compliant = sweepInACircle(SweepMotion.sweepDurationNs(shutter, 4000, 0.10), shutter)
         assertTrue(compliant.decision.complete)
         assertFalse(compliant.decision.endedEarly)
-        assertFalse(compliant.prompted)
+        assertEquals(0, compliant.motion.summary().framesTooFast)
         assertTrue(compliant.motion.summary().maximumBlurPixels in 3.0..4.0)
         // The earlier fixed 20 s limit ended the same sweep early.
         assertTrue(sweepInACircle(20_000_000_000L, shutter).decision.endedEarly)
     }
 
-    private class CircleSweep(val decision: SweepPolicy.Decision, val motion: SweepMotion, val prompted: Boolean)
+    private class CircleSweep(val decision: SweepPolicy.Decision, val motion: SweepMotion)
 
     /**
      * Moves out from the first view and around it in a circle just beyond
@@ -131,7 +119,6 @@ class SweepMotionTest {
         }
         var decision = policy.observe(0.0, 0.0, 100.0, 0L)
         motion.observe(0.0, 0.0, 0L, shutter, validMotion = true)
-        var prompted = false
         var distance = 0.0
         var timestamp = 0L
         while (!decision.complete && distance < radius * (1 + 4 * PI)) {
@@ -140,8 +127,8 @@ class SweepMotionTest {
             val (x1, y1) = position(distance)
             timestamp += frameNs
             decision = policy.observe(x1 - x0, y1 - y0, 100.0, timestamp)
-            prompted = motion.observe((x1 - x0) * scale, (y1 - y0) * scale, timestamp, shutter, decision.validMotion) || prompted
+            motion.observe((x1 - x0) * scale, (y1 - y0) * scale, timestamp, shutter, decision.validMotion)
         }
-        return CircleSweep(decision, motion, prompted)
+        return CircleSweep(decision, motion)
     }
 }

@@ -8,8 +8,6 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.HandlerThread
 import android.test.InstrumentationTestCase
-import android.text.Spanned
-import android.text.style.ImageSpan
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -113,55 +111,6 @@ class MainActivityTest : InstrumentationTestCase() {
             assertEquals(View.VISIBLE, status.visibility)
             activity.onSweepProgress(0f, 1, FloatArray(4))
             assertEquals(View.GONE, status.visibility)
-        }
-    }
-
-    fun testFastSweepAsksToSlowDownUntilMotionSettles() {
-        onMain {
-            val hint = field("hint").get(activity) as TextView
-            fun text() = hint.text.toString().trim()
-            activity.onBusyChanged(true)
-            activity.onSweepProgress(0.2f, 1, FloatArray(4))
-            assertEquals(activity.getString(R.string.sweep_hint), text())
-            val normalColor = hint.currentTextColor
-            activity.onSweepMotion(true)
-            assertEquals(activity.getString(R.string.sweep_slow_down), text())
-            // Colour and the alert symbol both mark the prompt; screen
-            // readers speak it because the hint is a live region.
-            assertFalse(normalColor == hint.currentTextColor)
-            assertEquals(1, (hint.text as Spanned).getSpans(0, hint.text.length, ImageSpan::class.java).size)
-            assertEquals(View.ACCESSIBILITY_LIVE_REGION_POLITE, hint.accessibilityLiveRegion)
-            // Progress updates keep the prompt and do not set the text again,
-            // so it is not spoken again.
-            val shown = hint.text
-            activity.onSweepProgress(0.3f, 2, FloatArray(4))
-            assertSame(shown, hint.text)
-            activity.onSweepMotion(false)
-            assertEquals(activity.getString(R.string.sweep_hint), text())
-            assertEquals(normalColor, hint.currentTextColor)
-            // A new capture starts without a stale prompt.
-            activity.onSweepMotion(true)
-            activity.onBusyChanged(false)
-            assertEquals(activity.getString(R.string.framing_hint), text())
-            assertEquals(normalColor, hint.currentTextColor)
-            activity.onBusyChanged(true)
-            activity.onSweepProgress(0.1f, 1, FloatArray(4))
-            assertEquals(activity.getString(R.string.sweep_hint), text())
-        }
-    }
-
-    fun testPromptRaisedWhileHoldingStillAppearsWithTheRing() {
-        onMain {
-            val hint = field("hint").get(activity) as TextView
-            activity.onBusyChanged(true)
-            activity.onSweepProgress(0f, 0, FloatArray(4))
-            // Too fast while the screen still asks to hold still.
-            activity.onSweepMotion(true)
-            assertFalse(hint.text.toString().trim() == activity.getString(R.string.sweep_slow_down))
-            activity.onSweepProgress(0.2f, 1, FloatArray(4))
-            assertEquals(activity.getString(R.string.sweep_slow_down), hint.text.toString().trim())
-            assertEquals(View.VISIBLE, hint.visibility)
-            activity.onBusyChanged(false)
         }
     }
 
