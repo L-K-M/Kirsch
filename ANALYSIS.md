@@ -83,14 +83,14 @@ blur. No user photos were used.
   discounts part of the sensor noise, and skips pixels within a few levels
   of clipping and pixels whose low-pass brightness differs by more than
   12. The new ratio was 0.977 for every sharp view, whatever the glare
-  position or framing. With
-  blur it fell to 0.943, 0.913, 0.873, 0.826, 0.729, 0.643 and 0.524 at 1,
-  2, 3, 4, 6, 8 and 12 pixels. On the same sweeps, the 0.6 gate on the
-  pre-#57 score sat between 4 and 4.5 pixels. Views now need a ratio of at
-  least 0.8, which keeps that tolerance. The pre-registration score only
-  skips views below 0.1 of the reference, about 12 pixels of blur. When
-  fewer than 5% of the half-resolution pixels can be compared, the old
-  gate decides: the score must reach 0.6 of the reference's.
+  position or framing. With blur it fell to 0.943, 0.913, 0.873, 0.826,
+  0.729, 0.643 and 0.524 at 1, 2, 3, 4, 6, 8 and 12 pixels. On the same
+  sweeps, the 0.6 gate on the pre-#57 score sat between 4 and 4.5 pixels.
+  Views now need a ratio of at least 0.8, which keeps that tolerance. The
+  pre-registration score only skips views below 0.1 of the reference,
+  about 12 pixels of blur. When fewer than 5% of the half-resolution
+  pixels can be compared, the old gate decides: the score must reach 0.6
+  of the reference's.
 - **Evidence:** a native regression puts saturated glare over the scoring
   patches. Its score ratio was 0.48, which the old gate rejected, and its
   detail ratio is 0.995. A second regression rejects 9 pixels of motion
@@ -100,6 +100,54 @@ blur. No user photos were used.
   replays, views with score ratios from 0.30 to 0.59 registered and fused,
   and edge gradients matched the reference. Real sweeps have not been
   replayed with the new check yet.
+
+## 2026-12-17 fusion artifact follow-up
+
+The next section reported two problems: flat-area noise of 1.0 to 2.2
+times the reference, and blocky light patches in one capture. The real
+acquisitions were deleted on 2026-12-17, so both were re-examined on
+synthetic views of a smooth-toned print with YUV 4:2:0 sensor noise.
+
+- **Noise:** not reproduced. Sensor noise ranged from 0.8 to 2.5 code
+  values and residual shifts went up to 0.9 px. Across that range, the
+  fine-scale noise of flat print areas fell to 0.66 to 0.99 of the
+  reference. The earlier metric took its "flat" pixels from the 40% with
+  the lowest reference gradient, and that set includes saturated glare.
+  Detail recovered under glare may therefore have counted as noise. This
+  cannot be checked without the deleted captures. A regression now checks
+  that fusion does not raise flat-area noise. Above 1.5 code values of
+  noise, fusion reduces noise only a little: noise alone then reaches
+  `DETAIL_CONTRAST`, so the 2-level agreement tolerance applies. #57 chose
+  that trade-off to preserve detail, and changing it needs real captures.
+- **Blocky patches:** reproduced with three views whose reflections sit
+  next to the reference's reflection. Where only one clean view remains,
+  the glare stays, as designed. Square support kernels and donor exclusions
+  decided per 8-pixel cell shaped the edge of the corrected area, so the
+  remaining glare ended in straight, stepped cuts. After a 3 × 3 median,
+  314 pixels had luma steps of at least 30.
+- **Correction:** support grows with round dilations instead of square
+  ones, and donor exclusions are interpolated from their coarse grid for
+  each pixel. Next to dense glare that stays, correction fades in over 16
+  pixels. That glare must touch the corrected area. Pixels that fewer than
+  three registered views cover count as glare that stays, so a correction
+  that ends where views stop covering fades too. So do pixels where the
+  reference is more than 10 levels above the darkest registered view,
+  which covers glare that every view shows to a similar degree. The same scene now has
+  2 such steps. Isolated single-pixel speckle remains, as on `main`. The
+  fade leaves slightly more glare. Over pixels the reference's glare lifts
+  by at least 10 levels, the RMS error against the print was 39.3 on
+  `main` and is 42.1 now. Where two clean views exist everywhere it went
+  from 3.35 to 3.13. Counting every lift above 10 levels, rather than only
+  spreads of 24, moved both figures by less than 0.05. On the emulator,
+  full-size fusion of five views took 3.0 to 4.6 s on `main` and 3.4 to
+  4.9 s with this change; single runs varied by more than that.
+- **Limits:** a shadow in one view looks like glare without two clean
+  views. Within about 4 to 8 pixels of corrected glare it still fades the
+  correction beside it; a regression checks that a shadow 12 pixels away
+  does not. Two parts of an earlier version were reverted after review: a
+  Gaussian density test (the plain mean of `main` rejects thinner
+  displaced edges) and full-resolution donor and distance maps, which
+  added about 100 MB of peak memory at 4000 × 3000.
 
 ## 2026-12-17 single-photo fallback follow-up
 

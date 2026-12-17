@@ -141,7 +141,7 @@ class ScanProcessor(private val context: Context) {
             val reportFile = File(root, "processing-report.json")
             val report = JSONObject()
                 .put("capture_id", captureId)
-                .put("processor", "opencv-orb-magsac-conservative-v6")
+                .put("processor", "opencv-orb-magsac-conservative-v7")
                 .put("used_fusion", usedFusion)
                 .put("fusion_failure", fusionFailure)
                 .put("reference_frame", frames[referenceIndex].index)
