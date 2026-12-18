@@ -103,6 +103,17 @@ class MainActivityTest : InstrumentationTestCase() {
         assertEquals(0, reviewMonitor.hits)
     }
 
+    fun testFailureBeforeTheFirstShotNeverClaimsAPhotoWasKept() {
+        val capture = File(directory, "capture.json")
+        capture.writeText(JSONObject().put("status", "failed").put("persisted_frame_count", 0).toString())
+        activity.onCaptureFinished(capture.absolutePath)
+        instrumentation.waitForIdleSync()
+        onMain {
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.no_shots), status.text.toString())
+        }
+    }
+
     fun testMotionPromptWaitsForTheFirstKeptFrame() {
         onMain {
             activity.onBusyChanged(true)

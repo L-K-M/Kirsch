@@ -29,7 +29,10 @@
     <string name="scan_queued">Processing photo…</string>
     <string name="scan_ready">Scan ready</string>
     <string name="scan_failed">Processing failed. %1$s</string>
-    <string name="capture_not_processed">Capture stopped (%1$s). The source was kept. Try scanning again.</string>
+    <string name="capture_not_processed">Scan stopped. Try again.</string>
+    <string name="partial_capture">Scan stopped. Your shots were kept.</string>
+    <string name="no_shots">No shots taken. Try again.</string>
+    <string name="focus_failed">Couldn’t focus. Move back and retry.</string>
     <string name="raw_acquisition_saved">RAW files saved. Export them from Settings. RAW processing is unavailable.</string>
     <string name="camera_allow">Allow access</string>
     <string name="camera_settings">Open app settings</string>

@@ -251,7 +251,12 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         } else if (status == "accepted") {
             showStatus(getString(R.string.raw_acquisition_saved))
         } else {
-            showStatus(getString(R.string.capture_not_processed, status ?: "invalid"))
+            val message = when (record?.optInt("persisted_frame_count", -1)) {
+                null, -1 -> R.string.capture_not_processed
+                0 -> R.string.no_shots
+                else -> R.string.partial_capture
+            }
+            showStatus(getString(message))
         }
     }
 

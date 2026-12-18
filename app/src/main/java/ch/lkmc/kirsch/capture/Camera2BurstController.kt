@@ -655,7 +655,7 @@ class Camera2BurstController(
         if (selected.focusLockAvailable &&
             lockedResult.get(CaptureResult.CONTROL_AF_STATE) != CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
         ) {
-            failBeforeBurst("Unable to focus on the photo. Hold still, move a little farther away, and try again")
+            failBeforeBurst("Autofocus did not lock", R.string.focus_failed)
             return
         }
         lockPlan = null
@@ -1312,11 +1312,13 @@ class Camera2BurstController(
         }
     }
 
-    private fun failBeforeBurst(message: String) {
-        status(message)
+    private fun failBeforeBurst(message: String, guidance: Int? = null) {
         lockPlan = null
         activeWriter?.addError(message)
+        // Before any writes, finalization reports the empty package
+        // synchronously. Leave the recovery instruction visible afterward.
         requestFinish(success = false)
+        if (guidance != null) status(context.getString(guidance))
     }
 
     private fun closeCameraResources(markActiveCaptureFailed: Boolean) {
