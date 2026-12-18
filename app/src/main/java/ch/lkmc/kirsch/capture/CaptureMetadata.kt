@@ -122,6 +122,7 @@ object CaptureMetadata {
 
     fun sweepOutcomeJson(motion: SweepMotion.Summary, endedEarly: Boolean): JSONObject = JSONObject()
         .put("ended_early", endedEarly)
+        .put("guided_stops", true)
         .put("motion_frames", motion.frames)
         .put("motion_frames_too_fast", motion.framesTooFast)
         .put("motion_blur_limit_px", motion.blurLimitPixels)

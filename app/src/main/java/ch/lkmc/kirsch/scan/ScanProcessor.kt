@@ -59,7 +59,13 @@ class ScanProcessor(private val context: Context) {
         val resources = frames.map { it.bgr }.toMutableList()
         fun own(image: Mat): Mat = image.also { resources += it }
         try {
-            val assessment = BurstRegistration.assess(frames)
+            val measured = BurstRegistration.assess(frames)
+            // Registration and fusion inherit the reference frame's field
+            // of view. Only the centered shot in a guided scan is framed by
+            // the user. The displaced shots may clip one or more edges.
+            val guided = captureRecord.optJSONObject("extensions")?.optJSONObject("sweep_outcome")
+                ?.optBoolean("guided_stops") == true
+            val assessment = if (guided) BurstRegistration.Assessment(measured.scores, referenceIndex = 0) else measured
             val referenceIndex = assessment.referenceIndex
             val intrinsics = frames[referenceIndex].intrinsics
             val sourceBitDepth = frames.maxOf(CaptureFrameLoader.LoadedFrame::sourceBitDepth)
@@ -217,8 +223,6 @@ class ScanProcessor(private val context: Context) {
             registration.optJSONObject(it)?.optString("error") == "frame_too_blurred"
         }
         return CaptureAdvice.of(
-            motionFrames = outcome.optInt("motion_frames"),
-            framesTooFast = outcome.optInt("motion_frames_too_fast"),
             endedEarly = outcome.optBoolean("ended_early"),
             blurRejections = blurRejections,
             usedFusion = usedFusion,

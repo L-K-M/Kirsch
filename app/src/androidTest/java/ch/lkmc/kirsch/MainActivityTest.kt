@@ -13,6 +13,7 @@ import android.view.TextureView
 import android.view.View
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.Camera2BurstController
+import ch.lkmc.kirsch.capture.SweepPolicy.Guidance
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
 import java.io.File
@@ -105,12 +106,24 @@ class MainActivityTest : InstrumentationTestCase() {
     fun testMotionPromptWaitsForTheFirstKeptFrame() {
         onMain {
             activity.onBusyChanged(true)
-            activity.onSweepProgress(0f, 0, FloatArray(4))
+            activity.onSweepProgress(0, Guidance.HOLD)
             val status = field("statusChip").get(activity) as TextView
             assertEquals(activity.getString(R.string.sweep_hold_still), status.text.toString())
             assertEquals(View.VISIBLE, status.visibility)
-            activity.onSweepProgress(0f, 1, FloatArray(4))
-            assertEquals(View.GONE, status.visibility)
+            val finish = field("finishButton").get(activity) as TextView
+            assertEquals(activity.getString(android.R.string.cancel), finish.text.toString())
+            assertEquals(View.VISIBLE, finish.visibility)
+            activity.onSweepProgress(1, Guidance.RIGHT)
+            assertEquals(activity.getString(R.string.finish_scan), finish.text.toString())
+            assertEquals(activity.getString(R.string.sweep_right), status.text.toString())
+            assertEquals(View.VISIBLE, finish.visibility)
+            activity.onSweepProgress(1, Guidance.HOLD)
+            assertEquals(activity.getString(R.string.sweep_hold), status.text.toString())
+            activity.onSweepProgress(2, Guidance.LEFT)
+            assertEquals(activity.getString(R.string.sweep_left), status.text.toString())
+            activity.onSweepProgress(5, Guidance.DONE)
+            assertEquals(View.GONE, finish.visibility)
+            assertEquals(activity.getString(R.string.saving_shots), status.text.toString())
         }
     }
 

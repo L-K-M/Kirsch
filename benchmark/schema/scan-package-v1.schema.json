@@ -27,6 +27,10 @@
     "source_retained": { "type": "boolean" },
     "used_fusion": { "type": "boolean" },
     "auto_crop_detected": { "type": "boolean" },
+    "capture_advice": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "fusion_failure": { "type": "string", "minLength": 1 },
     "working_intrinsics": { "$ref": "#/$defs/camera_intrinsics" },
     "output_rotation_quarter_turns": { "$ref": "#/$defs/rotation" },

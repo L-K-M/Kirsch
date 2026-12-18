@@ -30,6 +30,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.Camera2BurstController
 import ch.lkmc.kirsch.capture.CaptureProfile
+import ch.lkmc.kirsch.capture.SweepPolicy
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
 import java.io.File
@@ -64,7 +65,9 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
-    private lateinit var modeButton: TextView
+    private lateinit var finishButton: TextView
+    private var shotsTaken = 0
+    @Volatile private var cancelledCaptureId: String? = null
     private lateinit var hint: TextView
     private lateinit var permissionView: View
     private lateinit var allowButton: TextView
@@ -102,8 +105,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 else startActivity(ReviewActivity.intent(this, scan.manifest))
             }
         }
-        modeButton.setOnClickListener {
-            chooseCaptureMode { startCameraIfReady() }
+        finishButton.setOnClickListener {
+            finishButton.isEnabled = false
+            if (shotsTaken == 0) {
+                // No usable view yet, e.g. when tracking never locks. Reopening
+                // the camera stops both an outstanding focus lock and a sweep.
+                cancelledCaptureId = pendingReviewScanId
+                pendingReviewScanId = null
+                capturing = false
+                startCameraIfReady()
+            } else {
+                controller.finishCurrentSweep()
+            }
         }
         settingsButton.setOnClickListener {
             startActivity(SettingsActivity.intent(this))
@@ -187,18 +200,27 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
     }
 
-    override fun onSweepProgress(progress: Float, keptFrames: Int, directions: FloatArray) {
+    override fun onSweepProgress(keptFrames: Int, guidance: SweepPolicy.Guidance) {
         runOnUiThread {
-            if (isFinishing || isDestroyed || !capturing) return@runOnUiThread
-            if (keptFrames == 0) {
-                showStatus(getString(R.string.sweep_hold_still))
-                return@runOnUiThread
+            if (isFinishing || isDestroyed || !capturing || !finishButton.isEnabled) return@runOnUiThread
+            if (keptFrames != shotsTaken) {
+                shotsTaken = keptFrames
+                shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                overlay.showSweeping(keptFrames)
+                finishButton.setText(R.string.finish_scan)
             }
-            if (statusChip.text == getString(R.string.sweep_hold_still)) statusChip.show(false)
-            overlay.showSweeping()
-            if (hint.text != getString(R.string.sweep_hint)) hint.setText(R.string.sweep_hint)
-            hint.show(statusChip.visibility != View.VISIBLE)
-            overlay.setSweepProgress(progress, directions)
+            finishButton.show(guidance != SweepPolicy.Guidance.DONE)
+            val prompt = when (guidance) {
+                SweepPolicy.Guidance.HOLD -> if (keptFrames == 0) R.string.sweep_hold_still else R.string.sweep_hold
+                SweepPolicy.Guidance.RIGHT -> R.string.sweep_right
+                SweepPolicy.Guidance.DOWN -> R.string.sweep_down
+                SweepPolicy.Guidance.LEFT -> R.string.sweep_left
+                SweepPolicy.Guidance.UP -> R.string.sweep_up
+                SweepPolicy.Guidance.TRACKING_LOST -> R.string.sweep_tracking_lost
+                SweepPolicy.Guidance.DONE -> R.string.saving_shots
+            }
+            val message = getString(prompt)
+            if (statusChip.text != message || !statusChip.isShown) showStatus(message)
         }
     }
 
@@ -218,6 +240,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onCaptureFinished(manifestPath: String) {
         val manifest = File(manifestPath)
         val record = runCatching { JSONObject(manifest.readText()) }.getOrNull()
+        if (record != null && record.optString("capture_id") == cancelledCaptureId) return
         val status = record?.optString("status")
         val mode = record?.optString("mode")
         if (status == "accepted" && mode == "yuv-420-888") {
@@ -267,12 +290,17 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private fun refreshControls() {
         shutterButton.isEnabled = cameraReady && !capturing
         shutterButton.alpha = if (shutterButton.isEnabled) 1f else 0.38f
-        listOf(libraryButton, settingsButton, modeButton).forEach {
+        listOf(libraryButton, settingsButton).forEach {
             it.isEnabled = !capturing
             it.alpha = if (capturing) 0.45f else 1f
         }
         if (cameraReady && !capturing) overlay.showFraming() else overlay.hide()
-        hint.setText(R.string.framing_hint)
+        shotsTaken = 0
+        finishButton.setText(android.R.string.cancel)
+        finishButton.show(false)
+        finishButton.isEnabled = true
+        val profile = selectedProfile(preferences(this))
+        hint.setText(if (profile.sweep) R.string.framing_hint else profile.shortName)
         hint.show(cameraReady && !capturing && statusChip.visibility != View.VISIBLE)
     }
 
@@ -295,7 +323,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private fun startCameraIfReady() {
         if (!resumed || !textureView.isAvailable) return
         val profile = selectedProfile(preferences(this))
-        modeButton.setText(profile.shortName)
         cameraReady = false
         statusChip.show(false)
         refreshControls()
@@ -367,28 +394,26 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         val root = column().apply { setBackgroundColor(getColor(R.color.camera)) }
         val compact = resources.configuration.screenHeightDp < 600
         val header = row().apply {
+            minimumHeight = dp(if (compact) 48 else 64)
             setPadding(dp(20), dp(if (compact) 0 else 8), dp(16), dp(if (compact) 0 else 8))
         }
         val brand = label(Type.TITLE, getString(R.string.app_name), R.color.paper)
         brand.compoundDrawablePadding = dp(10)
         brand.setCompoundDrawablesRelative(symbol(R.drawable.ic_frame, R.color.gold, 26), null, null, null)
-        modeButton = label(Type.ACTION, color = R.color.gold).apply {
+        finishButton = label(Type.ACTION, color = R.color.gold).apply {
             background = pressable(R.color.camera_surface, 28, R.color.paper)
             minHeight = dp(48)
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(8), dp(12), dp(8))
-            compoundDrawablePadding = dp(6)
-            setCompoundDrawablesRelative(null, null, symbol(R.drawable.ic_down, R.color.gold, 18), null)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             isFocusable = true
         }
         if (resources.configuration.screenWidthDp / resources.configuration.fontScale < 310) {
             brand.setCompoundDrawables(null, null, null, null)
             brand.textSize = 20f
-            modeButton.textSize = 13f
         }
         header.addView(brand)
         header.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
-        header.addView(modeButton, LinearLayout.LayoutParams(
+        header.addView(finishButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { marginStart = dp(12) })
         root.append(header)

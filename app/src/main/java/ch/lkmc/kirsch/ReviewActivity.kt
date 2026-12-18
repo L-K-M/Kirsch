@@ -21,6 +21,7 @@ import android.widget.TextView
 import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
 import ch.lkmc.kirsch.derivative.DerivativeStore
+import ch.lkmc.kirsch.derivative.DerivativeStore.Rotation
 import ch.lkmc.kirsch.derivative.RestorationRecipe
 import ch.lkmc.kirsch.scan.CaptureAdvice
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
@@ -42,7 +43,8 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var saveGuidance: TextView
     private lateinit var revertButton: Button
     private lateinit var saveButton: Button
-    private lateinit var rotateButton: Button
+    private lateinit var rotateButtons: List<Button>
+    private lateinit var displayedPath: String
     private lateinit var heading: TextView
     private lateinit var editor: LinearLayout
     private lateinit var tools: LinearLayout
@@ -126,6 +128,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private class LoadedScan(
         val bitmap: Bitmap,
         val previewBitmap: Bitmap,
+        val outputPath: String,
         val pixelWidth: Int,
         val pixelHeight: Int,
         val points: List<Point>,
@@ -168,6 +171,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     onSuccess = { scan ->
                         cornerEditor.setImage(scan.bitmap, scan.rotation)
                         scanPreview.setImage(scan.previewBitmap)
+                        displayedPath = scan.outputPath
                         previewDetails.text = getString(R.string.review_preview_dimensions, scan.pixelWidth, scan.pixelHeight)
                         qualityAdvisory.text = scan.advisory
                         appliedPoints = scan.points
@@ -251,6 +255,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             return LoadedScan(
                 bitmap,
                 decodedPreview,
+                outputPath,
                 bounds.outWidth,
                 bounds.outHeight,
                 points,
@@ -268,7 +273,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     val advice = manifest.optJSONArray("capture_advice") ?: JSONArray()
                     (0 until advice.length()).mapNotNull { CaptureAdvice.fromManifest(advice.optString(it)) }.forEach {
                         add(getString(when (it) {
-                            CaptureAdvice.MOVE_SLOWER -> R.string.review_advice_move_slower
+                            CaptureAdvice.BLURRED -> R.string.review_advice_blurred
                             CaptureAdvice.FINISH_SWEEP -> R.string.review_advice_finish_sweep
                         }))
                     }
@@ -302,7 +307,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             for (index in derivatives.length() - 1 downTo 0) {
                 val entry = derivatives.optJSONObject(index) ?: continue
                 if (entry.optString("path") != preview) continue
-                if (entry.optString("recipe") == "rotate-clockwise") return getString(R.string.rotated_copy)
+                if (Rotation.entries.any { it.recipe == entry.optString("recipe") }) return getString(R.string.rotated_copy)
                 if (entry.optString("recipe") == "manual-rectification") {
                     return getString(R.string.active_output_corrected)
                 }
@@ -348,25 +353,30 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }
         content.append(qualityAdvisory, 12)
         tools = column()
-        rotateButton = tool(R.string.rotate_scan, R.drawable.ic_rotate) {
+        fun rotateTool(title: Int, icon: Int, rotation: Rotation) = tool(title, icon) {
+            if (hasUnappliedCorners()) return@tool
             val scanManifest = manifestFile
             runTask(getString(R.string.rotating_scan), DraftPolicy.RESET) {
-                DerivativeStore.createRotation(scanManifest).file
+                DerivativeStore.createRotation(scanManifest, rotation).file
             }
         }
+        rotateButtons = listOf(
+            rotateTool(R.string.rotate_left, R.drawable.ic_rotate_left, Rotation.LEFT),
+            rotateTool(R.string.rotate_right, R.drawable.ic_rotate, Rotation.RIGHT),
+        )
         val buttons = listOf(
-            rotateButton,
             tool(R.string.review_corners_section, R.drawable.ic_corners) { changeEditor(true) },
             tool(R.string.review_enhance_section, R.drawable.ic_enhance) { showEnhancements() },
             tool(R.string.archival_scale, R.drawable.ic_ruler) { showArchivalScaleDialog() },
         )
         val labelSpace = resources.configuration.screenWidthDp / resources.configuration.fontScale
-        val columns = when {
-            labelSpace >= 360 -> 4
-            labelSpace >= 200 -> 2
-            else -> 1
+        val rows = when {
+            labelSpace >= 510 -> listOf(rotateButtons + buttons)
+            labelSpace >= 285 -> listOf(rotateButtons, buttons)
+            labelSpace >= 200 -> listOf(rotateButtons) + buttons.chunked(2)
+            else -> (rotateButtons + buttons).chunked(1)
         }
-        buttons.chunked(columns).forEach { group ->
+        rows.forEach { group ->
             tools.append(row().apply {
                 group.forEachIndexed { index, button ->
                     if (index != 0) addView(View(context), dp(4), 1)
@@ -533,117 +543,15 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         )
     }
 
-    private class ExportChoice(val label: String, val relativePath: String)
-
-    /**
-     * Finishing a scan exports the active output by default, but every
-     * version on disk stays eligible: the chooser lists each exportable copy
-     * with the active output preselected, so saving an older restoration or
-     * the unrestored master takes one tap instead of a revert cycle.
-     */
-    private fun saveScan() {
-        if (operationInProgress || !editable || failed || correcting || hasUnappliedCorners()) return
-        val previousStatus = status.text.toString()
-        setBusy(true)
-        status.setText(R.string.loading_save_versions)
-        Thread({
-            val options = runCatching(::exportChoices)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                options.fold(
-                    onSuccess = { export ->
-                        if (export.choices.size <= 1) {
-                            performSave(export.choices.first())
-                        } else {
-                            showSaveChooser(export, previousStatus)
-                        }
-                    },
-                    onFailure = {
-                        loadScan(getString(R.string.processing_failed, it.message ?: it.javaClass.simpleName))
-                    },
-                )
-            }
-        }, "kirsch-save-choices").start()
-    }
-
-    private class ExportOptions(val choices: List<ExportChoice>, val activeIndex: Int)
-
-    private fun exportChoices(): ExportOptions {
-        val manifest = ScanManifestStore.locked { JSONObject(manifestFile.readText()) }
-        val active = manifest.getString("preview_path")
-        val choices = mutableListOf<ExportChoice>()
-        var activeIndex = -1
-        // Every JPEG in the derivative graph is exportable: the acquisition
-        // master, corner-corrected copies, and each restoration. Maps and the
-        // TIFF container are not photo-library material. Records written by
-        // ScanProcessor carry media_type, records appended by DerivativeStore
-        // do not, so both signals are accepted.
-        val derivatives = manifest.optJSONArray("derivatives")
-        if (derivatives != null) {
-            for (index in 0 until derivatives.length()) {
-                val record = derivatives.getJSONObject(index)
-                val path = record.optString("path")
-                if (record.optString("media_type") != "image/jpeg" && !path.endsWith(".jpg")) continue
-                val label = when (record.optString("kind")) {
-                    "restored" -> {
-                        val recipe = record.optString("recipe")
-                        val name = restorationLabel(recipe)
-                        getString(R.string.save_version_restored, name)
-                    }
-                    "acquisition-derived" -> getString(
-                        if (record.optString("recipe") == "rotate-clockwise") R.string.rotated_copy else R.string.save_version_rectified,
-                    )
-                    else -> getString(R.string.save_version_master)
-                }
-                if (path == active) activeIndex = choices.size
-                choices += ExportChoice(label, path)
-            }
-        }
-        // preview_path always points at a derivative record; if a manifest
-        // somehow lacks one, still offer the active output itself.
-        if (activeIndex < 0) {
-            choices.add(0, ExportChoice(getString(R.string.save_version_master), active))
-            activeIndex = 0
-        }
-        return ExportOptions(choices, activeIndex)
-    }
-
-    private fun showSaveChooser(options: ExportOptions, previousStatus: String) {
-        var selected = options.activeIndex
-        var saving = false
-        AlertDialog.Builder(this)
-            .setTitle(R.string.save_version_title)
-            .setSingleChoiceItems(
-                options.choices.map(ExportChoice::label).toTypedArray(),
-                options.activeIndex,
-            ) { _, index ->
-                selected = index
-            }
-            .setPositiveButton(R.string.save_version_confirm) { _, _ ->
-                saving = true
-                performSave(options.choices[selected])
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .setOnDismissListener {
-                if (!saving && !isFinishing && !isDestroyed) {
-                    setBusy(false)
-                    status.text = previousStatus
-                }
-            }
-            .show()
-    }
-
     private fun restorationLabel(recipe: String): String =
         RestorationRecipe.entries.firstOrNull { it.id == recipe }?.label
-            ?: if (recipe == "rotate-clockwise") getString(R.string.rotated_copy) else recipe
+            ?: if (Rotation.entries.any { it.recipe == recipe }) getString(R.string.rotated_copy) else recipe
 
-    /**
-     * Finishing a scan runs in fail-closed order: the chosen JPEG goes into
-     * the device photo library first (the user-visible deliverable), then
-     * the scan is accepted (locked), then the export and its source path are
-     * recorded in the scan manifest's extensions.
-     */
-    private fun performSave(choice: ExportChoice) {
+    private fun saveScan() {
+        if (operationInProgress || !editable || failed || correcting || hasUnappliedCorners()) return
+        // Pin the immutable JPEG that was decoded for this preview. A later
+        // manifest read could pick up another review window's edit.
+        val path = displayedPath
         val message = getString(R.string.saving_scan)
         status.text = message
         setBusy(true)
@@ -652,7 +560,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         ReviewOperations.start(
             scanManifest, message, cornerEditor.normalizedPoints(), ReviewOperations.DraftPolicy.PRESERVE,
             ReviewOperations.Kind.SAVE,
-        ) { exporter.save(scanManifest, choice.relativePath) }
+        ) { exporter.save(scanManifest, path) }
     }
 
     private fun showArchivalScaleDialog() {
@@ -764,7 +672,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         cornerEditor.isEnabled = !busy && canEdit
         revertButton.isEnabled = !busy && canEdit && restoredActive
         saveButton.isEnabled = !busy && canEdit && !draft && !editing
-        rotateButton.isEnabled = !busy && canEdit && !draft
+        rotateButtons.forEach { it.isEnabled = !busy && canEdit && !draft }
     }
 
     private fun hasUnappliedCorners(): Boolean {

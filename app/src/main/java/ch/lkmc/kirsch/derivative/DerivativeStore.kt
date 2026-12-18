@@ -25,7 +25,12 @@ import org.opencv.imgcodecs.Imgcodecs
 object DerivativeStore {
     data class Created(val file: File, val manifest: File)
 
-    fun createRotation(scanManifest: File): Created {
+    enum class Rotation(val turns: Int, val code: Int, val recipe: String) {
+        LEFT(-1, Core.ROTATE_90_COUNTERCLOCKWISE, "rotate-counterclockwise"),
+        RIGHT(1, Core.ROTATE_90_CLOCKWISE, "rotate-clockwise"),
+    }
+
+    fun createRotation(scanManifest: File, rotation: Rotation = Rotation.RIGHT): Created {
         val root = requireNotNull(scanManifest.parentFile)
         val snapshot = ScanManifestStore.read(scanManifest)
         require(snapshot.getString("state") == "review") { "Accepted scans are immutable; start a new revision to edit" }
@@ -42,7 +47,7 @@ object DerivativeStore {
         val file = uniqueFile(File(root, "derivatives"), "rotated", ".jpg")
         val tiff = File(file.parentFile, file.nameWithoutExtension + ".tif")
         try {
-            Core.rotate(source, rotated, Core.ROTATE_90_CLOCKWISE)
+            Core.rotate(source, rotated, rotation.code)
             rotated.convertTo(sixteenBit, CvType.CV_16UC3, 257.0)
             writeImageAtomically(file, rotated, options, "Unable to write rotated scan")
             writeImageAtomically(tiff, sixteenBit, null, "Unable to write rotated TIFF")
@@ -55,9 +60,9 @@ object DerivativeStore {
                 val parentKind = (0 until graph.length()).map { graph.getJSONObject(it) }
                     .lastOrNull { it.optString("path") == snapshot.getString("preview_path") }?.optString("kind")
                 val kind = if (parentKind == "restored") "restored" else "acquisition-derived"
-                setOutputRotation(current, (current.optInt("output_rotation_quarter_turns", 0) + 1) % 4)
-                appendDerivative(current, root, file, kind, "rotate-clockwise", sourceFile)
-                appendDerivative(current, root, tiff, kind, "rotate-clockwise", sourceFile)
+                setOutputRotation(current, (current.optInt("output_rotation_quarter_turns", 0) + rotation.turns).mod(4))
+                appendDerivative(current, root, file, kind, rotation.recipe, sourceFile)
+                appendDerivative(current, root, tiff, kind, rotation.recipe, sourceFile)
                 current.put("preview_path", file.relativeTo(root).invariantSeparatorsPath)
                 rescaleArchivalScale(current, file)
                 ScanManifestStore.write(scanManifest, current)

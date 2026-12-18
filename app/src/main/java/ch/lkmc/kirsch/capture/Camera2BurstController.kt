@@ -24,6 +24,7 @@ import android.util.Log
 import android.util.Size
 import android.view.Surface
 import android.view.TextureView
+import ch.lkmc.kirsch.R
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -41,12 +42,8 @@ class Camera2BurstController(
         fun onBusyChanged(busy: Boolean)
         fun onCaptureFinished(manifestPath: String)
 
-        /**
-         * Sweep progress driven by measured camera motion only. [directions]
-         * is per-direction coverage (right, down, left, up), 0..1 each. May
-         * be called from any thread.
-         */
-        fun onSweepProgress(progress: Float, keptFrames: Int, directions: FloatArray) {}
+        /** Reported on any thread, in display coordinates. */
+        fun onSweepProgress(keptFrames: Int, guidance: SweepPolicy.Guidance) {}
 
         /** Reports the active preview buffer size so the view can correct its aspect ratio. */
         fun onPreviewConfigured(width: Int, height: Int) {}
@@ -55,7 +52,6 @@ class Camera2BurstController(
     private class SweepSession(
         val generation: Long,
         val captureId: String,
-        val outputQuarterTurns: Int?,
         val analyzer: SweepFrameAnalyzer,
         val policy: SweepPolicy,
     ) {
@@ -71,6 +67,9 @@ class Camera2BurstController(
 
         @Volatile
         var stopped = false
+
+        @Volatile
+        var lastAnalysisMs = SystemClock.elapsedRealtime()
     }
 
     private data class CameraConfig(
@@ -140,7 +139,7 @@ class Camera2BurstController(
         // reader needs far fewer full-resolution buffers than a fixed burst.
         const val SWEEP_READER_IMAGES = 6
         const val SWEEP_FINALIZE_RECHECK_MS = 5_000L
-        const val SWEEP_WATCHDOG_MARGIN_MS = 10_000L
+        const val SWEEP_STALL_MS = 10_000L
     }
 
     private val cameraManager = context.getSystemService(CameraManager::class.java)
@@ -258,7 +257,7 @@ class Camera2BurstController(
             )
             listener.onBusyChanged(true)
             if (requestedProfile.sweep) {
-                listener.onSweepProgress(0f, 0, FloatArray(4))
+                listener.onSweepProgress(0, SweepPolicy.Guidance.HOLD)
             } else {
                 status("Focusing…")
             }
@@ -726,24 +725,11 @@ class Camera2BurstController(
             val exposureNs = request.get(CaptureRequest.SENSOR_EXPOSURE_TIME)
                 ?.takeIf { manualExposure }
                 ?: lockedResult.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-            // A long shutter limits how fast the phone may move, so the sweep
-            // gets the time to cover the ring at that speed.
-            val durationNs = SweepMotion.sweepDurationNs(
-                exposureNs,
-                selected.captureSize.width,
-                SweepPolicy.Settings().directionReachFraction,
-            )
             val sweep = SweepSession(
                 plan.generation,
                 plan.captureId,
-                plan.outputQuarterTurns,
                 analyzer,
-                // The profile's frame count is the single source of truth for
-                // the sweep budget, so package metadata matches policy behavior.
-                SweepPolicy(
-                    analyzer.analysisWidth,
-                    SweepPolicy.Settings(maxFrames = requestedProfile.frameCount, maxDurationNs = durationNs),
-                ),
+                SweepPolicy(analyzer.analysisWidth, plan.outputQuarterTurns),
             )
             sweep.exposureNs = exposureNs
             activePairer = TimestampPairer(
@@ -776,7 +762,7 @@ class Camera2BurstController(
             if (!manualExposure && exposureNs != null && exposureNs > budgetNs) {
                 writer.addWarning(
                     "Automatic exposure locked at ${exposureNs / 1_000} us, longer than the " +
-                        "${budgetNs / 1_000} us sweep target; this camera cannot shorten it, so speed decides blur",
+                        "${budgetNs / 1_000} us sweep target; hold still during each exposure",
                 )
             }
             sweepSession = sweep
@@ -785,10 +771,16 @@ class Camera2BurstController(
                 object : Runnable {
                     override fun run() {
                         if (activeWriter !== writer || sweepSession !== sweep) return
+                        // Only a stalled camera or analysis pipeline should time out.
+                        // While frames keep arriving the user can take their time.
+                        val idleMs = SystemClock.elapsedRealtime() - sweep.lastAnalysisMs
+                        if (idleMs < SWEEP_STALL_MS) {
+                            cameraHandler.postDelayed(this, SWEEP_STALL_MS - idleMs)
+                            return
+                        }
                         if (!sweep.stopped) {
-                            // The sweep never reached a completion decision.
                             sweep.stopped = true
-                            writer.addError("Sweep timeout before completion")
+                            writer.addError("No sweep frames could be analyzed")
                             requestFinish(success = false)
                             return
                         }
@@ -807,9 +799,7 @@ class Camera2BurstController(
                         }
                     }
                 },
-                // The policy ends the sweep at its time limit; this fires
-                // only if no frame arrives to reach that decision.
-                durationNs / 1_000_000 + SWEEP_WATCHDOG_MARGIN_MS,
+                SWEEP_STALL_MS,
             )
         } catch (error: Exception) {
             sweepSession = null
@@ -852,7 +842,7 @@ class Camera2BurstController(
         ) {
             if (!isCurrent(session) || sweep.stopped) return
             // A sweep tolerates individual frame failures; the policy simply
-            // never sees the frame. Only the overall timeout is fatal.
+            // never sees the frame. The watchdog handles a stalled stream.
             writer.addWarning("Sweep frame failed: reason=${failure.reason}")
         }
     }
@@ -865,18 +855,22 @@ class Camera2BurstController(
             image.close()
             return
         }
+        sweep.lastAnalysisMs = SystemClock.elapsedRealtime()
+        val exposureNs = sweep.exposureNs
         val decision = sweep.policy.observe(
             measurement.shiftX,
             measurement.shiftY,
             measurement.sharpness,
             timestamp,
             measurement.trackingResponse,
+            exposureNs,
+            measurement.capturePixelsPerAnalysisPixel,
         )
         sweep.motion.observe(
             measurement.shiftX * measurement.capturePixelsPerAnalysisPixel,
             measurement.shiftY * measurement.capturePixelsPerAnalysisPixel,
             timestamp,
-            sweep.exposureNs,
+            exposureNs,
             decision.validMotion,
         )
         if (decision.keep && !sweep.stopped) {
@@ -896,16 +890,26 @@ class Camera2BurstController(
         } else {
             image.close()
         }
-        listener.onSweepProgress(
-            decision.progress,
-            decision.keptCount,
-            CaptureOrientation.phoneDirections(decision.directionProgress, sweep.outputQuarterTurns),
-        )
-        if (decision.complete && !sweep.stopped) {
-            sweep.stopped = true
-            val motion = sweep.motion.summary()
-            cameraHandler.post { finishSweep(sweep, decision.keptCount, decision.endedEarly, motion) }
+        if (sweep.stopped) return
+        listener.onSweepProgress(decision.keptCount, decision.guidance)
+        if (decision.complete) stopSweep(sweep, endedEarly = false)
+    }
+
+    /** Serialize with frame selection so the last kept image is posted before finalization. */
+    fun finishCurrentSweep() {
+        val sweep = sweepSession ?: return
+        imageHandler.post {
+            if (sweepSession === sweep && !sweep.stopped && sweep.policy.keptCount > 0) {
+                stopSweep(sweep, endedEarly = true)
+            }
         }
+    }
+
+    private fun stopSweep(sweep: SweepSession, endedEarly: Boolean) {
+        sweep.stopped = true
+        val count = sweep.policy.keptCount
+        val motion = sweep.motion.summary()
+        cameraHandler.post { finishSweep(sweep, count, endedEarly, motion) }
     }
 
     /**
@@ -947,7 +951,7 @@ class Camera2BurstController(
         }
         if (endedEarly) {
             writer.addWarning(
-                "Sweep ended (time limit or frame cap) before reaching directional " +
+                "Sweep finished by user before reaching directional " +
                     "coverage; expect residual glare where no view was unsaturated",
             )
         }
@@ -967,7 +971,7 @@ class Camera2BurstController(
         }
         writer.setRequestedFrameCount(deliverable)
         sweepTargetCount = deliverable
-        status("Saving $deliverable sweep frames")
+        status(context.getString(R.string.saving_shots))
         if (writer.persistedFrameCount() >= deliverable && activeWrites == 0) {
             requestFinish(success = finishSuccess)
         }
@@ -1037,7 +1041,7 @@ class Camera2BurstController(
                 exposure = motionExposure.timeNs
                 sensitivity = motionExposure.sensitivityIso
                 if (exposure > SweepExposurePolicy.motionExposureBudgetNs(sceneFlicker)) {
-                    activeWriter?.addWarning("Light is too low for a short sweep exposure; add light and move slowly")
+                    activeWriter?.addWarning("Light is too low for a short sweep exposure; add light and hold still")
                 }
             }
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)

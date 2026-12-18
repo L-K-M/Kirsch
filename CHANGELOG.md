@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+- Guide you through five steady shots for glare removal, with time to move between them and an option to finish early.
+- Keep the centered framing for guided scans and detect faint outer print borders even around darker illustrations.
+- Rotate either way, see a larger corner preview farther from your finger and save the visible scan directly to Photos.
+- Move capture overrides to Settings > Debug > Capture mode.
 - Measure how well sweep views line up and correct the misalignment lens distortion leaves, so views with few exact feature matches can still be combined.
 - Judge sweep blur on the registered print pixels, so moving glare and framing no longer reject sharp views.
 - Fade glare that cannot be removed into the corrected area, instead of leaving blocky light patches.
-- Explain after capture when moving too fast or an unfinished sweep affected the scan.
-- Cap the automatic shutter during sweeps on cameras without manual exposure, at 33 ms where the camera offers a 30 fps range, and give sweeps with a longer shutter more time.
+- Flag an early finish or blur that prevented glare removal.
+- Cap the automatic shutter during sweeps on cameras without manual exposure, at 33 ms where the camera offers a 30 fps range.
 - Try other captured sweep views when the first views fail registration, instead of saving a single photo.
 - Ship the license notices of OpenCV, the libraries it links statically, LLVM libc++ and the Kotlin standard library, shown under Settings > Open-source licenses.
 - Keep Save to Photos visible outside scrolling review controls and clear of system bars, including after corner correction and with large text.

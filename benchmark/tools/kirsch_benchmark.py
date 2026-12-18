@@ -1295,6 +1295,7 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
         "source_retained",
         "used_fusion",
         "auto_crop_detected",
+        "capture_advice",
         "fusion_failure",
         "working_intrinsics",
         "output_rotation_quarter_turns",
@@ -1343,6 +1344,9 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
     for field in ("source_retained", "used_fusion", "auto_crop_detected"):
         if field in data and not isinstance(data[field], bool):
             validator.issue("TYPE_BOOLEAN", f"/{field}", "must be a boolean")
+    advice = data.get("capture_advice", [])
+    if not isinstance(advice, list) or any(not isinstance(item, str) or not item for item in advice):
+        validator.issue("CAPTURE_ADVICE", "/capture_advice", "must be an array of nonempty strings")
     if "extensions" in data and not isinstance(data["extensions"], dict):
         validator.issue("TYPE_OBJECT", "/extensions", "must be an object")
 

@@ -8,21 +8,13 @@ enum class CaptureProfile(
     val displayName: String,
     val sweep: Boolean = false,
 ) {
-    /**
-     * Default product path: a displacement-driven freehand sweep. The frame
-     * count is the per-sweep maximum; SweepPolicy decides which frames are
-     * kept and when enough view displacement has been gathered (the
-     * 2026-07-14 GRL-AL10 audit showed fixed-count bursts do not enforce the
-     * geometry fusion needs).
-     */
+    /** Guided center and four displaced views at native camera cadence. */
     SWEEP(
         CaptureMode.YUV,
-        // Must equal SweepPolicy.Settings.maxFrames; the controller passes
-        // this value into the policy so the two cannot drift apart.
-        frameCount = 22,
+        frameCount = SweepPolicy.SHOT_COUNT,
         frameIntervalNs = 0L,
         manifestValue = "product-sweep",
-        displayName = "Glare-removal sweep",
+        displayName = "Guided glare removal",
         sweep = true,
     ),
     QUALITY_YUV(
