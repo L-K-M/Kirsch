@@ -33,6 +33,8 @@ class ScanPackageValidatorTest(unittest.TestCase):
                 ("output_rotation_quarter_turns", 4, "OUTPUT_ROTATION"),
                 ("auto_crop_detected", 1, "TYPE_BOOLEAN"),
                 ("fusion_failure", "", "FUSION_FAILURE"),
+                ("capture_advice", "blurred", "CAPTURE_ADVICE"),
+                ("capture_advice", [None], "CAPTURE_ADVICE"),
                 ("working_intrinsics", {"focal_x": 0, "focal_y": 1, "center_x": 0, "center_y": 0}, "CAMERA_INTRINSICS"),
             ]:
                 with self.subTest(field=field, value=value):
@@ -127,6 +129,7 @@ class ScanPackageValidatorTest(unittest.TestCase):
                 "used_fusion": True,
                 "auto_crop_detected": False,
                 "fusion_failure": "insufficient registration",
+                "capture_advice": ["finish_sweep"],
                 "output_rotation_quarter_turns": 1,
                 "working_intrinsics": {"focal_x": 1500, "focal_y": 1500, "center_x": 2000, "center_y": 1500},
                 "preview_path": "derivatives/acquisition-master.jpg",

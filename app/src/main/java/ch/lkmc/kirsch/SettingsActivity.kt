@@ -218,17 +218,6 @@ class SettingsActivity : Activity() {
             content.append(label(Type.SECTION, getString(title)), 24, 12)
         }
 
-        section(R.string.settings_capture_section)
-        val mode = column()
-        fun renderMode() {
-            val profile = MainActivity.selectedProfile(preferences)
-            mode.removeAllViews()
-            mode.append(option(profile.displayName, getString(profile.description), R.drawable.ic_layers, R.drawable.ic_down) {
-                chooseCaptureMode { renderMode() }
-            }.apply { background = pressable(R.color.tint) })
-        }
-        renderMode()
-        content.append(mode)
         section(R.string.settings_data_section)
         content.append(option(getString(R.string.export_captures), getString(R.string.settings_export_caption), R.drawable.ic_export) {
             showExportDialog()
@@ -256,8 +245,18 @@ class SettingsActivity : Activity() {
                     .apply()
             }
         })
-        section(R.string.settings_benchmark_section)
-        content.append(label(Type.NOTE, getString(R.string.settings_print_id_caption)))
+        section(R.string.settings_debug_section)
+        val mode = column()
+        fun renderMode() {
+            val profile = MainActivity.selectedProfile(preferences)
+            mode.removeAllViews()
+            mode.append(option(getString(R.string.settings_capture_section), profile.displayName, R.drawable.ic_layers, R.drawable.ic_down) {
+                chooseCaptureMode { renderMode() }
+            })
+        }
+        renderMode()
+        content.append(mode)
+        content.append(label(Type.NOTE, getString(R.string.settings_print_id_caption)), 16)
         content.addField(R.string.settings_print_id_hint, printIdField)
 
         section(R.string.settings_about_section)

@@ -51,6 +51,8 @@ class ScanPipelineTest : InstrumentationTestCase() {
             val turn = DerivativeStore.createRotation(manifest)
             Core.rotate(source, rotated, Core.ROTATE_90_CLOCKWISE)
             assertColorDetail(turn.file, rotated)
+            val back = DerivativeStore.createRotation(manifest, DerivativeStore.Rotation.LEFT)
+            assertColorDetail(back.file, source)
         } finally {
             source.release()
             rotated.release()
@@ -214,11 +216,49 @@ class ScanPipelineTest : InstrumentationTestCase() {
         }
     }
 
+    fun testGuidedScanKeepsTheWholePrintWhenTheSideViewsClipItsEdges() {
+        val context = instrumentation.targetContext
+        val captureId = "guided-test-${UUID.randomUUID()}"
+        val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+        val processor = ScanProcessor(context)
+        val product = File(processor.scanRoot(), captureId)
+        val records = JSONArray()
+        val image = Mat(400, 600, CvType.CV_8UC3)
+        val yuv = Mat()
+        try {
+            // The whole print is framed only in the first view. All views
+            // have the same detail in the nine central sharpness patches.
+            for ((index, dx) in listOf(0, -60, 60).withIndex()) {
+                image.setTo(Scalar.all(75.0))
+                Imgproc.rectangle(image, Point(40.0 + dx, 30.0), Point(560.0 + dx, 370.0), Scalar.all(215.0), -1)
+                Imgproc.cvtColor(image, yuv, Imgproc.COLOR_BGR2YUV_I420)
+                val bytes = ByteArray(yuv.total().toInt())
+                yuv.get(0, 0, bytes)
+                val payload = File(capture, "frame-$index.i420").apply { writeBytes(bytes) }
+                records.put(JSONObject().put("frame_index", index).put("width", 600).put("height", 400)
+                    .put("files", JSONArray().put(record(payload, "i420"))))
+            }
+            val manifest = File(capture, "capture.json").apply {
+                writeText(JSONObject().put("capture_id", captureId).put("status", "accepted").put("mode", "yuv-420-888")
+                    .put("extensions", JSONObject().put("sweep_outcome", JSONObject().put("guided_stops", true)))
+                    .put("frames", records).toString())
+            }
+            val scan = ScanManifestStore.read(processor.process(manifest).manifest)
+            assertTrue("The reference should show all four edges", scan.getBoolean("auto_crop_detected"))
+            val corners = scan.getJSONObject("selected_quad").getJSONArray("normalized_points")
+            assertEquals(40.0 / 599, corners.getJSONArray(0).getDouble(0), 0.01)
+        } finally {
+            yuv.release()
+            image.release()
+            product.deleteRecursively()
+            capture.deleteRecursively()
+        }
+    }
+
     fun testSweepOutcomeBecomesCaptureAdviceInTheScan() {
-        // A fast, unfinished sweep that left one usable photo gets both
-        // pieces of advice. A capture without a sweep outcome gets none.
+        // Movement between shots is expected. A single view has no measured blur rejection.
         assertEquals(
-            listOf("move_slower", "finish_sweep"),
+            listOf("finish_sweep"),
             adviceFor(JSONObject().put("ended_early", true).put("motion_frames", 40).put("motion_frames_too_fast", 12)),
         )
         assertEquals(emptyList<String>(), adviceFor(null))

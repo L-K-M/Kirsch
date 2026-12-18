@@ -17,6 +17,29 @@ class PrintGeometryDetectionTest : InstrumentationTestCase() {
         check(OpenCVLoader.initLocal())
     }
 
+    fun testFindsPaleOuterBorderOnLightTableInsteadOfCroppingToTheIllustration() {
+        val image = Mat(900, 1000, CvType.CV_8UC3, Scalar.all(195.0))
+        try {
+            roundedCard(image, Scalar.all(220.0), 24)
+            Imgproc.rectangle(image, Point(280.0, 310.0), Point(740.0, 610.0), Scalar.all(40.0), 4)
+            assertCardBoundary(image)
+        } finally {
+            image.release()
+        }
+    }
+
+    fun testFindsPrintAcrossAShortBreakInTheEdge() {
+        val image = Mat(900, 1000, CvType.CV_8UC3, Scalar.all(90.0))
+        try {
+            roundedCard(image, Scalar.all(220.0), 24)
+            // A narrow reflection interrupts one side of the print.
+            Imgproc.rectangle(image, Point(480.0, 195.0), Point(492.0, 255.0), Scalar.all(155.0), -1)
+            assertCardBoundary(image)
+        } finally {
+            image.release()
+        }
+    }
+
     fun testFindsOuterCardWhenItsColorBoundaryIsWeakInGrayscale() {
         val image = Mat(900, 1000, CvType.CV_8UC3, Scalar(100.0, 180.0, 225.0))
         try {

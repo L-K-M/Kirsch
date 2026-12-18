@@ -4,12 +4,6 @@ import android.view.Surface
 
 /** Clockwise output rotation for the rear camera, sampled at the shutter. */
 object CaptureOrientation {
-    /** Rotate the print's displacement into the display, then reverse it for camera movement. */
-    internal fun phoneDirections(sensor: FloatArray, outputQuarterTurns: Int?): FloatArray {
-        if (outputQuarterTurns == null) return sensor
-        return FloatArray(4) { direction -> sensor[(direction + 2 - outputQuarterTurns).mod(4)] }
-    }
-
     fun clockwiseQuarterTurns(sensorOrientationDegrees: Int?, displayRotation: Int): Int? {
         val sensorDegrees = sensorOrientationDegrees ?: return null
         if (sensorDegrees !in listOf(0, 90, 180, 270)) return null

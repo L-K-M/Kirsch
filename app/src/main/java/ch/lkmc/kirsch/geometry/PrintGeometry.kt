@@ -35,18 +35,24 @@ object PrintGeometry {
                 if (channel == -1) Imgproc.cvtColor(small, plane, Imgproc.COLOR_BGR2GRAY)
                 else Core.extractChannel(small, plane, channel)
                 Imgproc.GaussianBlur(plane, plane, Size(5.0, 5.0), 0.0)
-                Imgproc.Canny(plane, edges, 45.0, 135.0)
-                Imgproc.morphologyEx(edges, edges, Imgproc.MORPH_CLOSE, closing)
-                val contours = mutableListOf<MatOfPoint>()
-                try {
-                    Imgproc.findContours(edges, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
-                    for (contour in contours) {
-                        val points = detectContour(contour, minimumArea, small.cols(), small.rows()) ?: continue
-                        val fullSizePoints = points.map { Point(it.x / scale, it.y / scale) }
-                        quads += Quad(fullSizePoints, polygonArea(fullSizePoints))
+                // The illustration can have a much stronger outline than
+                // the paper. Search for faint edges even after finding an
+                // inner rectangle. Keep the stronger pass separate so that
+                // surface texture cannot break a clean contour.
+                for (high in EDGE_THRESHOLDS) {
+                    Imgproc.Canny(plane, edges, high / 3.0, high)
+                    Imgproc.morphologyEx(edges, edges, Imgproc.MORPH_CLOSE, closing)
+                    val contours = mutableListOf<MatOfPoint>()
+                    try {
+                        Imgproc.findContours(edges, contours, hierarchy, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE)
+                        for (contour in contours) {
+                            val points = detectContour(contour, minimumArea, small.cols(), small.rows()) ?: continue
+                            val fullSizePoints = points.map { Point(it.x / scale, it.y / scale) }
+                            quads += Quad(fullSizePoints, polygonArea(fullSizePoints))
+                        }
+                    } finally {
+                        contours.forEach(Mat::release)
                     }
-                } finally {
-                    contours.forEach(Mat::release)
                 }
             }
             return quads.distinctBy { quad ->
@@ -324,6 +330,7 @@ object PrintGeometry {
 
     private const val AFFINE_EPSILON = 1e-9
 
+    private val EDGE_THRESHOLDS = doubleArrayOf(135.0, 36.0)
     private const val DETECTION_MAX_DIMENSION = 1600.0
     private const val EDGE_SAMPLE_SPACING = 4.0
     private const val EDGE_CENTRAL_START = 0.15

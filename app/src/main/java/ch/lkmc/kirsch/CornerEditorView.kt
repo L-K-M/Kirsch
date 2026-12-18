@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
@@ -17,6 +18,7 @@ class CornerEditorView(context: Context) : View(context) {
 
     private companion object {
         const val GRAB_RADIUS_DP = 48f
+        const val LOUPE_CLEARANCE_DP = 96
     }
 
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -65,6 +67,11 @@ class CornerEditorView(context: Context) : View(context) {
     private var grabOffsetX = 0f
     private var grabOffsetY = 0f
     private var magnifier: android.widget.Magnifier? = null
+    private var magnifierPending = false
+    private var touchX = 0f
+    private var touchY = 0f
+    private val windowFrame = Rect()
+    private val screenLocation = IntArray(2)
     private var points = mutableListOf(
         Point(0.04, 0.04),
         Point(0.96, 0.04),
@@ -198,18 +205,19 @@ class CornerEditorView(context: Context) : View(context) {
                 grabOffsetY = handle.second - event.y
                 parent.requestDisallowInterceptTouchEvent(true)
                 updateCorner(event.x, event.y)
-                showMagnifier()
+                scheduleMagnifier(event.x, event.y)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 updateCorner(event.x, event.y)
-                showMagnifier()
+                scheduleMagnifier(event.x, event.y)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 updateCorner(event.x, event.y)
                 activeCorner = -1
                 magnifier?.dismiss()
+                invalidate()
                 parent.requestDisallowInterceptTouchEvent(false)
                 performClick()
                 return true
@@ -223,18 +231,38 @@ class CornerEditorView(context: Context) : View(context) {
         return true
     }
 
-    /**
-     * PhotoScan-style loupe: while dragging, the exact pixels under the
-     * handle are shown magnified and offset away from the finger.
-     */
+    private fun scheduleMagnifier(x: Float, y: Float) {
+        touchX = x
+        touchY = y
+        if (magnifierPending) return
+        // Magnifier copies the last committed window pixels. Wait until
+        // the open reticle has replaced the solid handle under the thumb.
+        magnifierPending = true
+        invalidate()
+        val show = Runnable {
+            magnifierPending = false
+            if (isAttachedToWindow && activeCorner in points.indices) showMagnifier()
+        }
+        if (isHardwareAccelerated) viewTreeObserver.registerFrameCommitCallback(show) else post(show)
+    }
+
     private fun showMagnifier() {
-        if (activeCorner !in points.indices) return
         val loupe = magnifier ?: android.widget.Magnifier.Builder(this)
+            .setSize(context.dp(132), context.dp(80))
             .setInitialZoom(2.5f)
             .build()
             .also { magnifier = it }
         val handle = displayPoint(points[activeCorner])
-        loupe.show(handle.first, handle.second)
+        // Offset the window from the actual touch (which can be up to a
+        // grab radius from the handle). Keep sampling the exact corner.
+        getWindowVisibleDisplayFrame(windowFrame)
+        getLocationOnScreen(screenLocation)
+        val above = touchY + screenLocation[1] - windowFrame.top
+        val below = windowFrame.height() - above
+        val clearance = context.dp(LOUPE_CLEARANCE_DP)
+        val offset = clearance + loupe.height / 2f
+        val windowY = if (above >= clearance + loupe.height || above >= below) touchY - offset else touchY + offset
+        loupe.show(handle.first, handle.second, touchX, windowY)
     }
 
     private fun updateCorner(x: Float, y: Float) {

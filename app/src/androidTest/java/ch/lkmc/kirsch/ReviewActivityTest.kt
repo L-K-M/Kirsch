@@ -15,9 +15,7 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
-import android.view.KeyEvent
 import android.view.WindowInsets
-import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.ScrollView
 import android.widget.TextView
@@ -110,7 +108,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
                 .map { it.text.toString() }
             val context = instrumentation.targetContext
             assertTrue(texts.any { it.contains(context.getString(R.string.review_fusion_warning)) })
-            assertTrue(texts.any { it.contains(context.getString(R.string.review_advice_move_slower)) })
+            assertTrue(texts.any { it.contains(context.getString(R.string.review_advice_blurred)) })
             assertTrue(texts.any { it.contains(context.getString(R.string.review_advice_finish_sweep)) })
         }
     }
@@ -192,7 +190,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
         openScan(createScan("review"))
         instrumentation.runOnMainSync {
             val rotate = descendants(requireNotNull(activity).window.decorView).filterIsInstance<Button>()
-                .single { it.text == instrumentation.targetContext.getString(R.string.rotate_scan) }
+                .single { it.text == instrumentation.targetContext.getString(R.string.rotate_right) }
             rotate.performClick()
             assertFalse(rotate.isEnabled)
         }
@@ -202,6 +200,26 @@ class ReviewActivityTest : InstrumentationTestCase() {
         assertEquals(1, record.getInt("output_rotation_quarter_turns"))
         assertEquals("review", record.getString("state"))
         assertTrue(File(directory, record.getString("preview_path")).isFile)
+    }
+
+    fun testRotateLeftWrapsAndRightReturnsToOriginalOrientation() {
+        val manifest = createScan("review")
+        openScan(manifest)
+        val left = reviewButton(R.string.rotate_left)
+        val right = reviewButton(R.string.rotate_right)
+        instrumentation.runOnMainSync {
+            left.performClick()
+            assertFalse(left.isEnabled)
+            assertFalse(right.isEnabled)
+        }
+        awaitLoaded(480, 640)
+        val record = JSONObject(manifest.readText())
+        assertEquals(3, record.getInt("output_rotation_quarter_turns"))
+        val graph = record.getJSONArray("derivatives")
+        assertEquals("rotate-counterclockwise", graph.getJSONObject(graph.length() - 1).getString("recipe"))
+        instrumentation.runOnMainSync { right.performClick() }
+        awaitLoaded()
+        assertEquals(0, JSONObject(manifest.readText()).getInt("output_rotation_quarter_turns"))
     }
 
     fun testRotationInFlightSurvivesRecreationAndReloadsCommittedPreview() {
@@ -351,7 +369,7 @@ class ReviewActivityTest : InstrumentationTestCase() {
             awaitLoaded()
             instrumentation.runOnMainSync {
                 descendants(current.window.decorView).filterIsInstance<Button>()
-                    .single { it.text == instrumentation.targetContext.getString(R.string.rotate_scan) }
+                    .single { it.text == instrumentation.targetContext.getString(R.string.rotate_right) }
                     .performClick()
             }
             awaitLoaded(480, 640)
@@ -374,79 +392,27 @@ class ReviewActivityTest : InstrumentationTestCase() {
         }
     }
 
-    fun testSaveChooserPreventsConcurrentEditsAndCancelReturnsToReview() {
-        openScan(createScan("review"))
-        var saveEnabled = false
-        var beforeClick = ""
-        var afterClick = ""
-        var saveDisabledAfterFirstClick = false
-        var editsDisabled = false
-        instrumentation.runOnMainSync {
-            val save = descendants(requireNotNull(activity).window.decorView).filterIsInstance<Button>()
-                .single { it.text == instrumentation.targetContext.getString(R.string.accept_scan) }
-            saveEnabled = save.isEnabled
-            beforeClick = chooserActionState()
-            if (!saveEnabled) return@runOnMainSync
-            save.performClick()
-            saveDisabledAfterFirstClick = !save.isEnabled
-            save.performClick()
-            editsDisabled = descendants(requireNotNull(activity).window.decorView).filterIsInstance<Button>()
-                .all { !it.isEnabled }
-            afterClick = chooserActionState()
-        }
-        Log.i("KirschChooserTest", "Before click: $beforeClick")
-        assertTrue("Save should be ready before clicking: $beforeClick", saveEnabled)
-        Log.i("KirschChooserTest", "After click: $afterClick")
-        assertTrue("The first Save click should disable saving: $afterClick", saveDisabledAfterFirstClick)
-        assertTrue("Opening the chooser should disable concurrent edits: $afterClick", editsDisabled)
-        val deadline = System.nanoTime() + 5_000_000_000L
-        var chooserOpened = false
-        val queries = mutableListOf<String>()
-        while (!chooserOpened && System.nanoTime() < deadline) {
-            instrumentation.waitForIdleSync()
-            val started = SystemClock.elapsedRealtime()
-            val root = instrumentation.uiAutomation.rootInActiveWindow
-            val matches = root?.findAccessibilityNodeInfosByText(instrumentation.targetContext.getString(R.string.save_version_title))
-            chooserOpened = matches?.isNotEmpty() == true
-            queries += "${SystemClock.elapsedRealtime() - started}ms window=${root?.windowId} matches=${matches?.size}"
-            if (!chooserOpened) Thread.sleep(50)
-        }
-        val diagnostics = chooserDiagnostics(queries)
-        diagnostics.chunked(3000).forEach { Log.i("KirschChooserTest", it) }
-        assertTrue("Save should offer the stored versions: $diagnostics", chooserOpened)
-        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        instrumentation.waitForIdleSync()
-        var saveEnabledAfterCancel = false
-        instrumentation.runOnMainSync {
-            val save = descendants(requireNotNull(activity).window.decorView).filterIsInstance<Button>()
-                .single { it.text == instrumentation.targetContext.getString(R.string.accept_scan) }
-            saveEnabledAfterCancel = save.isEnabled
-        }
-        assertTrue("Cancel should return to review: $diagnostics", saveEnabledAfterCancel)
-        assertEquals("review", JSONObject(File(directory, "scan.json").readText()).getString("state"))
-    }
-
-    private fun chooserActionState(): String {
-        val current = requireNotNull(activity)
-        val state = listOf("operationInProgress", "loadGeneration", "editable", "resumedBefore").associateWith { name ->
-            ReviewActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(current)
-        }
-        val status = ReviewActivity::class.java.getDeclaredField("status").apply { isAccessible = true }
-            .get(current) as TextView
-        val buttons = descendants(current.window.decorView).filterIsInstance<Button>()
-            .map { "${it.text} [enabled=${it.isEnabled}]" }
-        return "$state focus=${current.hasWindowFocus()} finishing=${current.isFinishing} destroyed=${current.isDestroyed} status=${status.text} buttons=$buttons"
-    }
-
-    private fun chooserDiagnostics(queries: List<String>): String {
-        var localWindows = ""
-        instrumentation.runOnMainSync {
-            localWindows = "state=${chooserActionState()} localWindows=" + WindowInspector.getGlobalWindowViews().map { root ->
-                "focus=${root.hasWindowFocus()} shown=${root.isShown} texts=" +
-                    descendants(root).filterIsInstance<TextView>().map { it.text.toString() }
+    fun testSavePublishesOnlyTheDisplayedPhotoAndDisablesConcurrentEdits() {
+        val manifest = createScan("review")
+        openScan(manifest)
+        try {
+            val save = reviewButton(R.string.accept_scan)
+            instrumentation.runOnMainSync {
+                save.performClick()
+                assertFalse(save.isEnabled)
+                val controls = descendants(requireNotNull(activity).window.decorView).filterIsInstance<Button>()
+                assertTrue(controls.none { it.isEnabled })
+                save.performClick()
             }
+            awaitMessage(instrumentation.targetContext.getString(R.string.scan_accepted))
+            val record = JSONObject(manifest.readText())
+            assertEquals("active.jpg", record.getJSONObject("extensions").getString("gallery_source_path"))
+            assertPreviewColor(Color.RED)
+            assertTrue(File(directory, "saved.jpg").isFile)
+        } finally {
+            JSONObject(manifest.readText()).optJSONObject("extensions")?.optString("gallery_uri")
+                ?.takeIf(String::isNotBlank)?.let { instrumentation.targetContext.contentResolver.delete(Uri.parse(it), null, null) }
         }
-        return "$localWindows queries=$queries"
     }
 
     fun testApplyingReorderedCornersClearsTheDraftAndEnablesSaving() {
@@ -548,23 +514,11 @@ class ReviewActivityTest : InstrumentationTestCase() {
             // Do not scroll back to the former Save location: the user is
             // still at Apply Corners when the corrected preview arrives.
             tapVisibleButton(reviewButton(R.string.accept_scan), "Save should stay visible after applying corners")
-            val chooserDeadline = System.nanoTime() + 5_000_000_000L
-            var confirm: Button? = null
-            while (confirm == null && System.nanoTime() < chooserDeadline) {
-                instrumentation.waitForIdleSync()
-                instrumentation.runOnMainSync {
-                    confirm = WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }
-                        .flatMap(::descendants).filterIsInstance<Button>()
-                        .firstOrNull { it.id == android.R.id.button1 }
-                }
-                if (confirm == null) Thread.sleep(50)
-            }
-            tapVisibleButton(requireNotNull(confirm) { "Save should open the version chooser" }, "Confirm Save should be reachable")
             awaitMessage(instrumentation.targetContext.getString(R.string.scan_accepted))
             val accepted = JSONObject(manifest.readText())
             galleryUri = Uri.parse(accepted.getJSONObject("extensions").getString("gallery_uri"))
             assertEquals("accepted", accepted.getString("state"))
-            assertEquals("The corrected version should be selected by default", correctedPath,
+            assertEquals("Save should publish the corrected preview", correctedPath,
                 accepted.getJSONObject("extensions").getString("gallery_source_path"))
             val exported = requireNotNull(instrumentation.targetContext.contentResolver.openInputStream(galleryUri)).use {
                 requireNotNull(BitmapFactory.decodeStream(it))

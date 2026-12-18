@@ -24,6 +24,42 @@ class SweepFrameAnalyzerTest : AndroidTestCase() {
         }
     }
 
+    fun testGuidedStopsUseMeasuredMotionInPortraitOrientation() {
+        val width = 256
+        val height = 192
+        val texture = Random(61).nextBytes(width * height)
+        val analyzer = SweepFrameAnalyzer()
+        val policy = SweepPolicy(width, outputQuarterTurns = 1)
+        var time = 0L
+        fun observe(x: Int, y: Int): SweepPolicy.Decision {
+            val luma = ByteBuffer.wrap(ByteArray(texture.size) { index ->
+                texture[(index / width - y).mod(height) * width + (index % width - x).mod(width)]
+            })
+            val frame = analyzer.measureLuma(luma, width, 1, 0, 0, width, height)
+            time += 50_000_000L
+            return policy.observe(frame.shiftX, frame.shiftY, frame.sharpness, time, frame.trackingResponse)
+        }
+        try {
+            var x = 0
+            var y = 0
+            // Right, down, left, up in display coordinates. Move through the
+            // origin between stops, keeping no intermediate images.
+            for ((index, target) in listOf(0 to 0, 0 to 30, -30 to 0, 0 to -30, 30 to 0).withIndex()) {
+                while (x != target.first || y != target.second) {
+                    x += (target.first - x).coerceIn(-2, 2)
+                    y += (target.second - y).coerceIn(-2, 2)
+                    assertFalse(observe(x, y).keep)
+                }
+                val held = List(10) { observe(x, y) }
+                assertEquals(1, held.count { it.keep })
+                assertEquals(index + 1, held.last().keptCount)
+                assertEquals(index == 4, held.last().complete)
+            }
+        } finally {
+            analyzer.release()
+        }
+    }
+
     fun testTranslatedNativeFrameUsesTheDeclaredAnalysisWidth() {
         val width = 4032
         val height = 3024

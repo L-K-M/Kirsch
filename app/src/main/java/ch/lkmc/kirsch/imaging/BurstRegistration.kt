@@ -79,11 +79,12 @@ object BurstRegistration {
         val acceptedFrameCount: Int,
     )
 
-    internal class Assessment(val scores: List<Double>) {
-        val referenceIndex = scores.indices.maxWith(
+    internal class Assessment(
+        val scores: List<Double>,
+        val referenceIndex: Int = scores.indices.maxWith(
             compareBy<Int> { scores[it] }.thenBy { -abs(it - scores.size / 2) },
-        )
-    }
+        ),
+    )
 
     /** Use the same native detail measurements for fallback, calibration and registration. */
     internal fun assess(frames: List<CaptureFrameLoader.LoadedFrame>): Assessment {
