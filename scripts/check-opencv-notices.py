@@ -112,12 +112,26 @@ def check(apk_path: str) -> list[str]:
     libraries = sorted(name for name in names if OPENCV_LIBRARY.fullmatch(name))
     if not libraries:
         return []
-    if DEFINITIONS_ENTRY not in names:
+    # The Android resource optimizer shortens resource paths in the release
+    # variant. Identify the same unique notice document as android_notices.py.
+    candidates = []
+    for name in names:
+        if not (name.startswith("res/") and name.endswith(".json")):
+            continue
+        try:
+            document = json.loads(apk.read(name))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            if name == DEFINITIONS_ENTRY:
+                raise InputError(f"{name}: {exc}") from exc
+            continue
+        if (isinstance(document, dict) and isinstance(document.get("libraries"), list)
+                and isinstance(document.get("licenses"), dict)):
+            candidates.append(document)
+    if not candidates:
         return [f"{DEFINITIONS_ENTRY} missing: the APK ships OpenCV without notice definitions"]
-    try:
-        definitions = json.loads(apk.read(DEFINITIONS_ENTRY))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InputError(f"{DEFINITIONS_ENTRY}: {exc}") from exc
+    if len(candidates) != 1:
+        raise InputError("multiple AboutLibraries notice documents in the APK")
+    definitions = candidates[0]
     versions = {
         lib.get("uniqueId"): str(lib.get("artifactVersion") or "")
         for lib in definitions.get("libraries", [])
