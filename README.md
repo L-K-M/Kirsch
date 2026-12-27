@@ -39,3 +39,14 @@ See [`app/README.md`](app/README.md) for capture, processing, review, and export
 Kirsch's own code is released under the [Unlicense](LICENSE). The Android app bundles OpenCV with the libraries it links statically (libjpeg-turbo, libpng, LibTIFF, libwebp, OpenJPEG, OpenEXR, Protocol Buffers, oneTBB and others), LLVM libc++ and the Kotlin standard library, which keep their own licenses. The x86 and x86_64 builds of OpenCV also contain Intel IPP ICV, which Intel licenses under the Intel Simplified Software License. Their notices ship inside the APK and appear under Settings > Open-source licenses.
 
 The Unlicense covers Kirsch's own code only. The Gradle wrapper files (`gradlew`, `gradlew.bat` and `gradle/wrapper/gradle-wrapper.jar`) are Gradle's and keep the Apache License 2.0.
+
+## Release builds
+
+Pull requests and manual runs build and test the release variant. Push a
+`vX.Y.Z` tag on main matching the APK version to stage an unsigned APK and
+SHA-256 checksums in a new draft release. To retry, select that tag when
+running **Release packages**. Existing releases are never overwritten.
+
+The APK needs signing before installation. Sign with the existing app key,
+verify with `apksigner verify --verbose`, and replace the unsigned file and
+checksums with the verified package and its checksum before publishing.
