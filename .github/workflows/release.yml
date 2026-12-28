@@ -1,0 +1,91 @@
+name: Release packages
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a release tag on main before staging packages
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: platform-tools platforms;android-35 build-tools;35.0.0
+      - name: Test, lint and assemble the release variant
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleRelease
+      - name: Verify the built package and version
+        run: |
+          set -euo pipefail
+          dir=app/build/outputs/apk/release
+          apk="$dir/app-release-unsigned.apk"
+          test -s "$apk"
+          unzip -tq "$apk"
+          version=$(jq -er '.elements | select(length == 1) | .[0].versionName' "$dir/output-metadata.json")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag does not match the APK version $version"
+            exit 1
+          fi
+          python3 -I scripts/android_notices.py check "$apk" --config android-notices.toml
+          # --fetch-from: the restored Gradle cache may lack some jars and aars;
+          # these are the repositories settings.gradle.kts resolves from.
+          python3 -I scripts/android_notices.py scan "$apk" --config android-notices.toml \
+            --fetch-from https://dl.google.com/dl/android/maven2 \
+            --fetch-from https://repo.maven.apache.org/maven2
+          python3 -I scripts/check-opencv-notices.py "$apk"
+          cp "$apk" "Kirsch-v${version}-unsigned.apk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-apk
+          path: Kirsch-v*-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    needs: [android]
+    if: github.ref_type == 'tag' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create a new draft for manual review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./* --verify-tag --draft \
+            --title "Kirsch $GITHUB_REF_NAME" \
+            --notes "Unsigned APK for maintainer signing only. Verify the signature and replace the package and checksums before publication."
