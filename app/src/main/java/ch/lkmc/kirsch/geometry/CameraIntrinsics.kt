@@ -80,9 +80,12 @@ data class CameraIntrinsics(
             }
             val basisLeft = basis.optDouble("left", Double.NaN)
             val basisTop = basis.optDouble("top", Double.NaN)
-            if (!basisLeft.isFinite() || !basisTop.isFinite()) return null
-            val basisWidth = basis.optDouble("right", Double.NaN) - basisLeft
-            val basisHeight = basis.optDouble("bottom", Double.NaN) - basisTop
+            val basisRight = basis.optDouble("right", Double.NaN)
+            val basisBottom = basis.optDouble("bottom", Double.NaN)
+            val basisBounds = listOf(basisLeft, basisTop, basisRight, basisBottom)
+            if (basisBounds.any { !it.isFinite() || it != it.toInt().toDouble() }) return null
+            val basisWidth = basisRight - basisLeft
+            val basisHeight = basisBottom - basisTop
             if (!basisWidth.isFinite() || !basisHeight.isFinite() || basisWidth <= 0 || basisHeight <= 0) return null
             val crop = metadata.optJSONObject("scaler_crop_region")
             if (metadata.has("scaler_crop_region") && crop == null) return null
@@ -90,9 +93,11 @@ data class CameraIntrinsics(
             val top = crop?.optDouble("top", Double.NaN) ?: 0.0
             val right = crop?.optDouble("right", Double.NaN) ?: basisWidth
             val bottom = crop?.optDouble("bottom", Double.NaN) ?: basisHeight
+            val cropBounds = listOf(left, top, right, bottom)
+            if (cropBounds.any { !it.isFinite() || it != it.toInt().toDouble() }) return null
             val cropWidth = right - left
             val cropHeight = bottom - top
-            if (!left.isFinite() || !top.isFinite() || !cropWidth.isFinite() || !cropHeight.isFinite() || cropWidth <= 0 || cropHeight <= 0) return null
+            if (!cropWidth.isFinite() || !cropHeight.isFinite() || cropWidth <= 0 || cropHeight <= 0) return null
             if (left < 0 || top < 0 || right > basisWidth || bottom > basisHeight) return null
 
             // The ImageReader stream is aspect-cropped/scaled from the sensor.
