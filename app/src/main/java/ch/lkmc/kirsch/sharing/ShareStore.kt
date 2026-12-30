@@ -50,6 +50,8 @@ internal object ShareStore {
         }
         require(TOKEN.matches(token)) { "Invalid share token" }
         check(directory.mkdirs() || directory.isDirectory) { "Share staging directory is unavailable" }
+        // A killed process cannot discard its own unfinished copy.
+        pruneStalePending(directory, System.currentTimeMillis())
         val pending = File(directory, "$PENDING_PREFIX$token.jpg")
         check(pending.createNewFile()) { "Share staging slot is already in use" }
         return Pending(token, pending, normalized)
