@@ -19,11 +19,13 @@ The first 50 physical prints described in `PLAN.md` are protocol-development dat
 
 ```text
 benchmark/
+  ARTIFACTS.csv            Tooling versions and licenses
   protocol/               Human procedures and preregistration template
-  schema/                 Benchmark, annotation, and capture-package contracts
+  schema/                 Benchmark, annotation, capture-package and scan-package contracts
   tools/                  Standard-library Python validator
   tests/                  Validator tests, a minimal checked fixture and synthetic packages
   data/                   Ignored local payload root
+  reports/                Device and capture audit reports
 ```
 
 A real data release should use:

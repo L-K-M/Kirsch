@@ -42,7 +42,7 @@ Accepted YUV acquisitions enter a process-death-recoverable single-worker queue.
 
 Camera crop coordinates start at the selected sensor array's origin, and lens calibration coordinates start at the pre-correction array's origin. Capture metadata records the actual distortion correction mode: OFF uses the pre-correction active array, while FAST and HIGH_QUALITY use the active array. Missing or unknown mode with differing arrays declines intrinsics. Pre-correction calibration is used only when it matches the selected array basis and has valid parameters with negligible skew; otherwise the recorded focal length and physical sensor size provide an estimate where available. Sensor and per-stream aspect cropping are mapped to the full output stream dimensions recorded in characteristics as `capture_size`. The packed `Image.cropRect` origin is then subtracted from the principal point without another rescale. Malformed or out-of-bounds sensor and packed crop metadata declines intrinsics.
 
-The TIFF records its source bit depth separately. An 8-bit YUV acquisition stored in a 16-bit container is not represented as a 16-bit capture.
+The processing report records the source bit depth separately from the TIFF's container depth (`source_bit_depth` and `tiff_container_bit_depth`). An 8-bit YUV acquisition stored in a 16-bit container is not represented as a 16-bit capture.
 
 ## Review And Derivatives
 
@@ -61,7 +61,7 @@ Review shows the selected output and keeps **Save to Photos** within reach as yo
 
 Live edits and saves survive screen recreation without reopening controls early. The replacement screen reloads the committed image before becoming editable, and failed edits preserve the corner draft. Returning to a previously open review also refreshes the saved version. Gallery export uses application context and leaves the source derivative unchanged.
 
-Restorations never overwrite the acquisition-derived master: each is written as a new file and appended to the derivative graph. Creating one does make it the scan's *active* output, so review and **Save to Photos** show what was asked for; **Use original scan** returns the active output to the newest unrestored copy without deleting anything. Every derivative records its recipe, parent path/hash, output hash, and creation time. Accepted scan revisions are immutable.
+Restorations never overwrite the acquisition-derived master: each is written as a new file and appended to the derivative graph. Creating one does make it the scan's *active* output, so review and **Save to Photos** show what was asked for; **Use original scan** returns the active output to the newest unrestored copy without deleting anything. Every derivative records its path, kind, byte count and hash. One created in review also records its recipe, parent path and hash, and creation time. Accepted scan revisions are immutable.
 
 Recorded physical scale survives edits that change pixel dimensions: the print's confirmed size does not change when the active output does, so sampling frequency is re-derived from the new dimensions rather than dropped. Review shows the recorded size and sampling frequency, the print-size dialog starts with the existing record for editing, and a recorded size can be removed before saving.
 
@@ -80,6 +80,9 @@ The capabilities screen gives recorded reasons for unavailable MFSR, learned res
 ```text
 Android/data/ch.lkmc.kirsch/files/
   captures/capture-.../           # immutable acquisition package
+    capture.json                  # counts, camera, device and frame file records
+    camera-characteristics.json
+    frames/frame-00.i420          # each frame has a frame-00.json of capture results
   scans/product/capture-.../
     scan.json                     # state and derivative graph
     processing-report.json
@@ -89,7 +92,9 @@ Android/data/ch.lkmc.kirsch/files/
       acquisition-master.tif
       confidence.png
       failure.png
-      restored-*.jpg
+      restored-*.jpg              # created in review: restorations,
+      manual-rectified-*.jpg      # corner corrections and rotations, with
+      rotated-*.jpg               # .tif companions
 ```
 
 Storage Access Framework export (Settings → Export packages) places paired sources under `acquisitions/` and products under `scans/`. In-progress and `.partial` files are excluded.
