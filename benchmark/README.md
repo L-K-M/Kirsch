@@ -69,3 +69,16 @@ Use `--json` for stable diagnostic records in ingestion jobs.
 ## Privacy
 
 Family photographs may contain faces, addresses, handwriting, location clues, and embedded metadata. Obtain a documented rights basis before capture, use pseudonymous operator/collection identifiers, strip unrelated GPS data from display derivatives, and keep raw/confirmatory data under an explicit access policy. SHA-256 proves byte integrity, not consent or provenance.
+
+## Desk analysis
+
+`tools/analyze_capture.py` is not part of the standard-library toolchain, and nothing in it ships in the app.
+
+```bash
+python3 benchmark/tools/analyze_capture.py audit /path/to/capture
+python3 benchmark/tools/analyze_capture.py fuse /path/to/capture --out fuse-out
+```
+
+`audit` needs only the standard library and checks per-frame metadata for consistency: exposure and gain, colour-correction gains, focus, flash and timestamps. It prints a JSON report and exits with 1 when it finds something. A field the camera reports on some frames only is a finding, not an error. Its tests run with the rest of the suite.
+
+`fuse` registers a burst and writes the Phase 0 baseline composites. It needs NumPy and `opencv-python-headless`, takes I420 payloads only, and its outputs are comparators, not product output. Both packages are listed in `ARTIFACTS.csv`.
