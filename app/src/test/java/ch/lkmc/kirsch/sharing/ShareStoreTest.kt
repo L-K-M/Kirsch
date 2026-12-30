@@ -49,6 +49,31 @@ class ShareStoreTest {
     }
 
     @Test
+    fun preparingAShareClearsAbandonedWritesAndPreservesFreshOnes() {
+        val directory = directory()
+        try {
+            val name = "Kirsch-20261228-120000.jpg"
+            val active = ShareStore.prepare(directory, name)
+            active.file.writeText("in progress")
+            val old = System.currentTimeMillis() - 2 * ShareStore.MAX_AGE_MS
+            val abandoned = File(directory, ".pending-${token(1)}.jpg")
+            val unrelated = File(directory, "other.jpg")
+            for (file in listOf(abandoned, unrelated)) {
+                file.writeText("old")
+                assertTrue(file.setLastModified(old))
+            }
+
+            val next = ShareStore.prepare(directory, name)
+            assertFalse("Interrupted share should be removed", abandoned.exists())
+            assertEquals("in progress", active.file.readText())
+            assertEquals("old", unrelated.readText())
+            assertTrue(next.file.isFile)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun neverReusesACompletedNameOrUriAfterCleanup() {
         val directory = directory()
         try {
