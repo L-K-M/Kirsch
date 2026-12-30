@@ -306,12 +306,27 @@ class MainActivityTest : InstrumentationTestCase() {
             activity.onSweepProgress(1, Guidance.RIGHT)
             val overlay = field("overlay").get(activity) as SweepOverlayView
             val right = overlay.contentDescription.toString()
-            assertTrue(right.contains(activity.getString(R.string.sweep_right)))
-            assertTrue(right.contains(activity.getString(R.string.shot_count, 1, SweepPolicy.SHOT_COUNT)))
+            assertEquals(
+                activity.getString(
+                    R.string.sweep_progress_description,
+                    1,
+                    SweepPolicy.SHOT_COUNT,
+                    activity.getString(R.string.sweep_right),
+                ),
+                right,
+            )
             activity.onSweepProgress(1, Guidance.LEFT)
             val left = overlay.contentDescription.toString()
-            assertTrue(left.contains(activity.getString(R.string.sweep_left)))
-            assertTrue(left != right)
+            assertEquals(
+                activity.getString(
+                    R.string.sweep_progress_description,
+                    1,
+                    SweepPolicy.SHOT_COUNT,
+                    activity.getString(R.string.sweep_left),
+                ),
+                left,
+            )
+            assertTrue("Changing direction must change the spoken description", left != right)
         }
     }
 
