@@ -250,23 +250,34 @@ class ScanProcessor(private val context: Context) {
 
     fun markFailed(captureManifest: File, error: Throwable) {
         val captureId = captureManifest.parentFile?.name ?: return
-        val root = File(scanRoot(), captureId).apply { mkdirs() }
+        val root = File(scanRoot(), captureId)
         val existing = File(root, "scan.json")
-        val attempt = if (existing.isFile) {
-            runCatching { JSONObject(existing.readText()).optInt("processing_attempt", 1) }.getOrDefault(1)
-        } else {
-            1
-        }
-        ScanManifestStore.write(
-            existing,
-            JSONObject()
-                .put("schema_version", "1.0.0")
-                .put("scan_id", captureId)
+        // Inspect and rewrite the manifest in one transaction so a completion
+        // or acceptance committed on another thread cannot be overwritten.
+        ScanManifestStore.locked {
+            val previous = if (existing.isFile) {
+                runCatching { JSONObject(existing.readText()) }.getOrNull()
+            } else {
+                null
+            }
+            // A completed scan is immutable. A late or repeated failure callback
+            // must not replace its derivative graph with a failed placeholder.
+            if (previous?.optString("state") in setOf("review", "accepted")) return@locked
+            check(root.mkdirs() || root.isDirectory) { "Unable to create scan directory: $root" }
+            val manifest = JSONObject()
+                .put("schema_version", previous?.optString("schema_version")?.takeIf(String::isNotBlank) ?: "1.0.0")
+                .put("scan_id", previous?.optString("scan_id")?.takeIf(String::isNotBlank) ?: captureId)
                 .put("state", "failed")
-                .put("processing_attempt", attempt)
-                .put("acquisition_manifest", "capture-package:$captureId")
-                .put("error", error.message ?: error.javaClass.simpleName),
-        )
+                .put("processing_attempt", previous?.optInt("processing_attempt", 1)?.takeIf { it > 0 } ?: 1)
+                .put(
+                    "acquisition_manifest",
+                    previous?.optString("acquisition_manifest")?.takeIf(String::isNotBlank) ?: "capture-package:$captureId",
+                )
+                .put("error", error.message ?: error.javaClass.simpleName)
+            previous?.optString("created_utc")?.takeIf(String::isNotBlank)?.let { manifest.put("created_utc", it) }
+            previous?.optString("acquisition_sha256")?.takeIf(String::isNotBlank)?.let { manifest.put("acquisition_sha256", it) }
+            ScanManifestStore.write(existing, manifest)
+        }
     }
 
     private fun writeState(file: File, captureId: String, state: ScanState, processingAttempt: Int) {
