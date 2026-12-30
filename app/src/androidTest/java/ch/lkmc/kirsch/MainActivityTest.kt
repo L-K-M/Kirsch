@@ -112,6 +112,31 @@ class MainActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testRapidSecondShutterTapKeepsTheFirstReservation() {
+        val release = blockCameraHandler()
+        var reserved: Any? = null
+        try {
+            onMain { startScan() }
+            reserved = field("pendingReviewScanId").get(activity)
+            assertNotNull("The first tap must reserve a capture", reserved)
+            assertFalse((field("shutterButton").get(activity) as View).isEnabled)
+            onMain { startScan() }
+            assertEquals("A second tap must not replace the first reservation", reserved, field("pendingReviewScanId").get(activity))
+        } finally {
+            release.countDown()
+            awaitCameraIdle()
+        }
+        onMain {
+            assertEquals("Camera is not ready", (field("statusChip").get(activity) as TextView).text.toString())
+            assertEquals(reserved, field("pendingReviewScanId").get(activity))
+            assertFalse(field("capturing").getBoolean(activity))
+        }
+    }
+
+    private fun startScan() {
+        MainActivity::class.java.getDeclaredMethod("startScan").apply { isAccessible = true }.invoke(activity)
+    }
+
     fun testFailureBeforeTheFirstShotNeverClaimsAPhotoWasKept() {
         val capture = File(directory, "capture.json")
         capture.writeText(JSONObject().put("status", "failed").put("persisted_frame_count", 0).toString())

@@ -64,6 +64,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private var resumed = false
     private var capturing = false
     private var cameraFailed = false
+    private val shutterGate = ShutterGate()
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
@@ -149,6 +150,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
 
     override fun onPause() {
         resumed = false
+        shutterGate.clear()
         controller.stop()
         super.onPause()
     }
@@ -180,12 +182,14 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     private fun startScan() {
+        if (capturing || !shutterGate.begin()) return
         val printId = preferences(this).getString(PREF_PRINT_ID, null)
             ?.takeIf(String::isNotBlank)
             ?: getString(R.string.unassigned_print_id)
         statusChip.show(false)
         shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         pendingReviewScanId = controller.capture(printId, textureView.display?.rotation ?: Surface.ROTATION_0)
+        refreshControls()
     }
 
     // Camera2BurstController.Listener
@@ -197,8 +201,19 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onBusyChanged(busy: Boolean) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            shutterGate.clear()
             capturing = busy
             refreshControls()
+        }
+    }
+
+    override fun onCaptureRejected(captureId: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId == pendingReviewScanId) {
+                shutterGate.clear()
+                refreshControls()
+            }
         }
     }
 
@@ -232,6 +247,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (!resumed) return@runOnUiThread
             cameraReady = true
             cameraFailed = false
+            shutterGate.clear()
             if (statusChip.text == getString(R.string.camera_starting)) statusChip.show(false)
             refreshControls()
             previewWidth = width
@@ -245,6 +261,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (isFinishing || isDestroyed) return@runOnUiThread
             cameraReady = false
             cameraFailed = true
+            shutterGate.clear()
             refreshControls()
             showStatus(message)
         }
@@ -306,7 +323,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     private fun refreshControls() {
-        shutterButton.isEnabled = cameraReady && !capturing
+        shutterButton.isEnabled = cameraReady && !capturing && !shutterGate.pending
         shutterButton.alpha = if (shutterButton.isEnabled) 1f else 0.38f
         listOf(libraryButton, settingsButton).forEach {
             it.isEnabled = !capturing
@@ -344,6 +361,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         val profile = selectedProfile(preferences(this))
         cameraReady = false
         cameraFailed = false
+        shutterGate.clear()
         statusChip.show(false)
         refreshControls()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {

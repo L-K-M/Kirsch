@@ -50,6 +50,9 @@ class Camera2BurstController(
 
         /** The camera can no longer be used until it is started again. */
         fun onCameraUnavailable(message: String) {}
+
+        /** A queued capture request could not start and will produce no manifest. */
+        fun onCaptureRejected(captureId: String) {}
     }
 
     private class SweepSession(
@@ -205,6 +208,7 @@ class Camera2BurstController(
         cameraHandler.post {
             if (activeWriter != null || lockPlan != null) {
                 status("A burst is already in progress")
+                listener.onCaptureRejected(captureId)
                 return@post
             }
             val session = captureSession
@@ -212,6 +216,7 @@ class Camera2BurstController(
             val currentConfig = config
             if (session == null || device == null || currentConfig == null) {
                 status("Camera is not ready")
+                listener.onCaptureRejected(captureId)
                 return@post
             }
             val normalizedPrintId = CaptureIdentity.normalizePrintId(printId)
@@ -235,6 +240,7 @@ class Camera2BurstController(
                 )
             } catch (error: Exception) {
                 status("Unable to create capture package: ${error.message}")
+                listener.onCaptureRejected(captureId)
                 return@post
             }
             activeWriter = writer
