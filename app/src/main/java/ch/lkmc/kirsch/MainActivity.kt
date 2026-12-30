@@ -60,8 +60,10 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private lateinit var libraryButton: TextView
     private lateinit var settingsButton: TextView
     private lateinit var controller: Camera2BurstController
+    private lateinit var retryButton: TextView
     private var resumed = false
     private var capturing = false
+    private var cameraFailed = false
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
@@ -229,11 +231,22 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (!resumed) return@runOnUiThread
             cameraReady = true
+            cameraFailed = false
             if (statusChip.text == getString(R.string.camera_starting)) statusChip.show(false)
             refreshControls()
             previewWidth = width
             previewHeight = height
             configureTransform()
+        }
+    }
+
+    override fun onCameraUnavailable(message: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            cameraReady = false
+            cameraFailed = true
+            refreshControls()
+            showStatus(message)
         }
     }
 
@@ -304,6 +317,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         finishButton.setText(android.R.string.cancel)
         finishButton.show(false)
         finishButton.isEnabled = true
+        retryButton.show(cameraFailed && !capturing)
         val profile = selectedProfile(preferences(this))
         hint.setText(if (profile.sweep) R.string.framing_hint else profile.shortName)
         hint.show(cameraReady && !capturing && statusChip.visibility != View.VISIBLE)
@@ -329,6 +343,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         if (!resumed || !textureView.isAvailable) return
         val profile = selectedProfile(preferences(this))
         cameraReady = false
+        cameraFailed = false
         statusChip.show(false)
         refreshControls()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -419,6 +434,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         header.addView(brand)
         header.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
         header.addView(finishButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(12) })
+        retryButton = label(Type.ACTION, getString(R.string.camera_retry), R.color.gold).apply {
+            background = pressable(R.color.camera_surface, 28, R.color.paper)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            isFocusable = true
+            setOnClickListener { startCameraIfReady() }
+            show(false)
+        }
+        header.addView(retryButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { marginStart = dp(12) })
         root.append(header)

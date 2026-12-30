@@ -47,6 +47,9 @@ class Camera2BurstController(
 
         /** Reports the active preview buffer size so the view can correct its aspect ratio. */
         fun onPreviewConfigured(width: Int, height: Int) {}
+
+        /** The camera can no longer be used until it is started again. */
+        fun onCameraUnavailable(message: String) {}
     }
 
     private class SweepSession(
@@ -133,6 +136,7 @@ class Camera2BurstController(
     private companion object {
         const val LOCK_TIMEOUT_MS = 2_000L
         const val BURST_TIMEOUT_MS = 30_000L
+        const val PREVIEW_RESTORE_TIMEOUT_MS = 1_000L
         const val MAX_YUV_PIXELS = 12_000_000L
         const val MAX_RAW_PIXELS = 16_000_000L
         // Sweep frames are analyzed and mostly closed immediately, so the
@@ -175,6 +179,7 @@ class Camera2BurstController(
     private var finishSuccess = true
     private var closed = false
     private var shutdownPending = false
+    private val previewRestore = PreviewRestoreGate()
 
     fun start(mode: CaptureMode) {
         start(if (mode == CaptureMode.RAW) CaptureProfile.QUALITY_RAW else CaptureProfile.QUALITY_YUV)
@@ -234,6 +239,7 @@ class Camera2BurstController(
             }
             activeWriter = writer
             activeWriterGeneration = generation
+            previewRestore.invalidate()
             activeWrites = 0
             finishRequested = false
             finishSuccess = true
@@ -321,22 +327,25 @@ class Camera2BurstController(
                             return
                         }
                         cameraDevice = camera
-                        createSession(camera, selected, openGeneration)
+                        try {
+                            createSession(camera, selected, openGeneration)
+                        } catch (error: Exception) {
+                            Log.e("Kirsch", "Unable to create camera session", error)
+                            handleCameraFailure("Unable to start camera preview: ${error.message}")
+                        }
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        status("Camera disconnected")
                         if (openGeneration == generation && cameraDevice === camera) {
-                            closeCameraResources(markActiveCaptureFailed = true)
+                            handleCameraFailure("Camera disconnected")
                         } else {
                             camera.close()
                         }
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
-                        status("Camera open error: $error")
                         if (openGeneration == generation && cameraDevice === camera) {
-                            closeCameraResources(markActiveCaptureFailed = true)
+                            handleCameraFailure("Camera open error: $error")
                         } else {
                             camera.close()
                         }
@@ -344,8 +353,8 @@ class Camera2BurstController(
                 },
             )
         } catch (error: Exception) {
-            status("Unable to open camera: ${error.message}")
-            closeCameraResources(markActiveCaptureFailed = true)
+            Log.e("Kirsch", "Unable to open camera", error)
+            handleCameraFailure("Unable to open camera: ${error.message}")
         }
     }
 
@@ -436,13 +445,22 @@ class Camera2BurstController(
                         return
                     }
                     captureSession = session
-                    startAutomaticPreview(session, camera, selected, openGeneration)
-                    listener.onPreviewConfigured(selected.previewSize.width, selected.previewSize.height)
+                    try {
+                        startAutomaticPreview(session, camera, selected, openGeneration)
+                        listener.onPreviewConfigured(selected.previewSize.width, selected.previewSize.height)
+                    } catch (error: Exception) {
+                        Log.e("Kirsch", "Unable to start camera preview", error)
+                        handleCameraFailure("Unable to start camera preview: ${error.message}")
+                    }
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    status("Camera rejected preview + ${selected.mode.displayName} stream combination")
                     session.close()
+                    if (openGeneration == generation) {
+                        handleCameraFailure(
+                            "Camera rejected preview + ${selected.mode.displayName} stream combination",
+                        )
+                    }
                 }
             },
         )
@@ -1194,13 +1212,14 @@ class Camera2BurstController(
                 if (sweep.stopped) image.close() else analyzeSweepImage(sweep, image, imageGeneration)
                 continue
             }
-            cameraHandler.post {
+            val posted = cameraHandler.post {
                 if (imageGeneration != generation || activePairer == null) {
                     image.close()
                 } else {
                     activePairer?.addImage(image.timestamp, image)
                 }
             }
+            if (!posted) image.close()
         }
     }
 
@@ -1275,10 +1294,25 @@ class Camera2BurstController(
         val session = captureSession ?: return
         val camera = cameraDevice ?: return
         val selected = config ?: return
+        val surface = previewSurface ?: return
         val restoreGeneration = generation
+        val request = previewRestore.begin()
+        fun restoreNow() {
+            val unchanged = restoreGeneration == generation &&
+                captureSession === session &&
+                cameraDevice === camera
+            val idle = activeWriter == null && lockPlan == null
+            if (!previewRestore.claim(request, idle = idle, unchanged = unchanged)) return
+            try {
+                startAutomaticPreview(session, camera, selected, restoreGeneration)
+            } catch (error: Exception) {
+                Log.e("Kirsch", "Unable to restore preview", error)
+                handleCameraFailure("Unable to restore preview: ${error.message}")
+            }
+        }
         try {
             val cancel = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface ?: return)
+                addTarget(surface)
                 disableRotateAndCrop(this, selected)
                 set(CaptureRequest.CONTROL_AF_MODE, selected.focusLockMode)
                 if (selected.focusLockAvailable) {
@@ -1297,19 +1331,31 @@ class Camera2BurstController(
                         request: CaptureRequest,
                         result: TotalCaptureResult,
                     ) {
-                        if (restoreGeneration != generation ||
-                            callbackSession !== captureSession ||
-                            camera !== cameraDevice
-                        ) {
-                            return
-                        }
-                        startAutomaticPreview(callbackSession, camera, selected, restoreGeneration)
+                        restoreNow()
+                    }
+
+                    override fun onCaptureFailed(
+                        callbackSession: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure,
+                    ) {
+                        restoreNow()
                     }
                 },
             )
-        } catch (error: CameraAccessException) {
-            status("Unable to restore preview: ${error.message}")
+            // A device that drops the cancel request must still return to a
+            // live preview; claim() makes the later callback a no-op.
+            cameraHandler.postDelayed({ restoreNow() }, PREVIEW_RESTORE_TIMEOUT_MS)
+        } catch (error: Exception) {
+            Log.e("Kirsch", "Unable to send preview restore request", error)
+            restoreNow()
         }
+    }
+
+    private fun handleCameraFailure(message: String) {
+        status(message)
+        closeCameraResources(markActiveCaptureFailed = true)
+        listener.onCameraUnavailable(message)
     }
 
     private fun failBeforeBurst(message: String, guidance: Int? = null) {
@@ -1322,6 +1368,7 @@ class Camera2BurstController(
     }
 
     private fun closeCameraResources(markActiveCaptureFailed: Boolean) {
+        previewRestore.invalidate()
         lockPlan = null
         clearSweep()
         if (markActiveCaptureFailed && activeWriter != null) {

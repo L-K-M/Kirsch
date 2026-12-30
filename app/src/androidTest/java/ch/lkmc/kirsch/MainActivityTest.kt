@@ -103,6 +103,15 @@ class MainActivityTest : InstrumentationTestCase() {
         assertEquals(0, reviewMonitor.hits)
     }
 
+    fun testCameraUnavailableDisablesShutterAndOffersRetry() {
+        onMain {
+            activity.onCameraUnavailable("Camera disconnected")
+            assertFalse((field("shutterButton").get(activity) as View).isEnabled)
+            assertEquals(View.VISIBLE, (field("retryButton").get(activity) as View).visibility)
+            assertEquals("Camera disconnected", (field("statusChip").get(activity) as TextView).text.toString())
+        }
+    }
+
     fun testFailureBeforeTheFirstShotNeverClaimsAPhotoWasKept() {
         val capture = File(directory, "capture.json")
         capture.writeText(JSONObject().put("status", "failed").put("persisted_frame_count", 0).toString())
