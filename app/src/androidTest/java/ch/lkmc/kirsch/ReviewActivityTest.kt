@@ -193,33 +193,85 @@ class ReviewActivityTest : InstrumentationTestCase() {
         instrumentation.runOnMainSync {
             val context = instrumentation.targetContext
             val editor = requireNotNull(findView(requireNotNull(activity).window.decorView, CornerEditorView::class.java))
+            assertTrue(editor.isFocusable)
+            assertTrue(editor.defaultFocusHighlightEnabled)
+            assertTrue(editor.requestFocus())
+            assertTrue(editor.isFocused)
+
+            val initialBitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+            initialBitmap.eraseColor(Color.BLUE)
+            editor.setImage(initialBitmap, 0)
             editor.setNormalizedPoints(listOf(
-                Point(0.2, 0.2), Point(0.8, 0.2), Point(0.8, 0.8), Point(0.2, 0.8),
+                Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
             ))
             val info = requireNotNull(editor.createAccessibilityNodeInfo())
-            val labels = info.actionList.mapNotNull { it.label?.toString() }
-            assertTrue(labels.contains(context.getString(R.string.corner_action_next)))
-            val moveRight = requireNotNull(info.actionList.firstOrNull {
-                it.label?.toString() == context.getString(R.string.corner_action_right)
-            })
-            assertTrue(editor.performAccessibilityAction(moveRight.id, null))
-            val movedRight = editor.normalizedPoints().first()
-            assertEquals(0.2 + CornerAdjustment.STEP, movedRight.x, 0.00001)
-            assertEquals(0.2, movedRight.y, 0.00001)
+            val actionIds = info.actionList.map { it.id }.toSet()
+            assertTrue(actionIds.containsAll(setOf(
+                R.id.corner_edit_next,
+                R.id.corner_edit_previous,
+                R.id.corner_edit_left,
+                R.id.corner_edit_right,
+                R.id.corner_edit_up,
+                R.id.corner_edit_down,
+            )))
 
+            assertTrue(editor.performAccessibilityAction(R.id.corner_edit_next, null))
+            assertTrue(editor.stateDescription.toString().startsWith("Corner 2:"))
+            assertTrue(editor.performAccessibilityAction(R.id.corner_edit_previous, null))
+            assertTrue(editor.stateDescription.toString().startsWith("Corner 1:"))
+
+            val rightVectors = listOf(1.0 to 0.0, 0.0 to -1.0, -1.0 to 0.0, 0.0 to 1.0)
+            val downVectors = listOf(0.0 to 1.0, 1.0 to 0.0, 0.0 to -1.0, -1.0 to 0.0)
+            val rightEdgePoints = listOf(1.0 to 0.5, 0.5 to 0.0, 0.0 to 0.5, 0.5 to 1.0)
+            val bottomEdgePoints = listOf(0.5 to 1.0, 1.0 to 0.5, 0.5 to 0.0, 0.0 to 0.5)
             val time = SystemClock.uptimeMillis()
-            val up = KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP, 0)
-            assertTrue(editor.onKeyDown(KeyEvent.KEYCODE_DPAD_UP, up))
-            assertEquals(0.2 - CornerAdjustment.STEP, editor.normalizedPoints().first().y, 0.00001)
+            for (turns in 0..3) {
+                val bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.BLUE)
+                editor.setImage(bitmap, turns)
+                editor.setNormalizedPoints(listOf(
+                    Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
+                ))
 
-            editor.setNormalizedPoints(listOf(
-                Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0), Point(0.0, 1.0),
-            ))
-            val moveLeft = requireNotNull(info.actionList.firstOrNull {
-                it.label?.toString() == context.getString(R.string.corner_action_left)
-            })
-            assertTrue(editor.performAccessibilityAction(moveLeft.id, null))
-            assertEquals(0.0, editor.normalizedPoints().first().x, 0.0)
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                val rightStep = editor.normalizedPoints().first()
+                assertEquals(0.5 + rightVectors[turns].first * CornerAdjustment.STEP, rightStep.x, 0.00001)
+                assertEquals(0.5 + rightVectors[turns].second * CornerAdjustment.STEP, rightStep.y, 0.00001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.5, 50.0), editor.stateDescription)
+
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                assertEquals(context.getString(R.string.corner_position, 1, 51.0, 50.0), editor.stateDescription)
+
+                editor.setNormalizedPoints(listOf(
+                    Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
+                ))
+                val downKey = KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0)
+                assertTrue(editor.onKeyDown(KeyEvent.KEYCODE_DPAD_DOWN, downKey))
+                val downStep = editor.normalizedPoints().first()
+                assertEquals(0.5 + downVectors[turns].first * CornerAdjustment.STEP, downStep.x, 0.00001)
+                assertEquals(0.5 + downVectors[turns].second * CornerAdjustment.STEP, downStep.y, 0.00001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.0, 50.5), editor.stateDescription)
+
+                val (edgeX, edgeY) = rightEdgePoints[turns]
+                editor.setNormalizedPoints(listOf(
+                    Point(edgeX, edgeY), Point(0.1, 0.1), Point(0.9, 0.1), Point(0.9, 0.9),
+                ))
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                val clampedRight = editor.normalizedPoints().first()
+                assertEquals(edgeX, clampedRight.x, 0.000001)
+                assertEquals(edgeY, clampedRight.y, 0.000001)
+                assertEquals(context.getString(R.string.corner_position, 1, 100.0, 50.0), editor.stateDescription)
+
+                val (bottomX, bottomY) = bottomEdgePoints[turns]
+                editor.setNormalizedPoints(listOf(
+                    Point(bottomX, bottomY), Point(0.1, 0.1), Point(0.9, 0.1), Point(0.9, 0.9),
+                ))
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_down, null))
+                val clampedDown = editor.normalizedPoints().first()
+                assertEquals(bottomX, clampedDown.x, 0.000001)
+                assertEquals(bottomY, clampedDown.y, 0.000001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.0, 100.0), editor.stateDescription)
+            }
 
             editor.releaseImage()
             val touch = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 10f, 10f, 0)

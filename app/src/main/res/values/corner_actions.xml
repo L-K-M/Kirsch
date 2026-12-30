@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="corner_edit_next" type="id" />
+    <item name="corner_edit_previous" type="id" />
+    <item name="corner_edit_left" type="id" />
+    <item name="corner_edit_right" type="id" />
+    <item name="corner_edit_up" type="id" />
+    <item name="corner_edit_down" type="id" />
+</resources>
