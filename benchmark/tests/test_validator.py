@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import shutil
 import tempfile
@@ -9,7 +11,9 @@ import unittest
 from pathlib import Path
 
 from benchmark.tools.kirsch_benchmark import (
+    VALIDATOR_VERSION,
     load_json,
+    main,
     validate_benchmark,
     validate_capture_package,
 )
@@ -121,7 +125,8 @@ class BenchmarkValidatorTest(unittest.TestCase):
         self.write_manifest(manifest)
         self.assertIn("ANNOTATION_LAYER_KIND", self.codes())
 
-    def test_confirmatory_analysis_values_must_be_meaningful(self) -> None:
+    def confirmatory_manifest(self) -> dict:
+        """A confirmatory manifest whose analysis fields are empty or null."""
         manifest = self.manifest()
         manifest["study_phase"] = "confirmatory"
         manifest["source_groups"][0]["split"] = "confirmatory-test"
@@ -155,13 +160,70 @@ class BenchmarkValidatorTest(unittest.TestCase):
             },
         ]
         manifest["annotations"] = [self.accepted_annotation()]
-        self.write_manifest(manifest)
+        return manifest
+
+    def test_confirmatory_analysis_values_must_be_meaningful(self) -> None:
+        self.write_manifest(self.confirmatory_manifest())
         codes = self.codes()
         self.assertIn("ANALYSIS_FIELD_EMPTY", codes)
         self.assertIn("PRACTICAL_MARGIN", codes)
         self.assertIn("NO_REGRESSION_ENDPOINTS", codes)
         self.assertIn("TARGET_REFERENCE_ROLE", codes)
         self.assertIn("ANNOTATION_ASSET_TYPE", codes)
+
+    def test_arrays_and_objects_in_place_of_enumerations_are_reported(self) -> None:
+        # Membership in a set of allowed names must not depend on the value
+        # being hashable; a hand-edited manifest can hold any JSON value.
+        manifest = self.confirmatory_manifest()
+        fields = {
+            ("study_phase",): "STUDY_PHASE",
+            ("protocol", "status"): "PROTOCOL_STATUS",
+            ("source_groups", 0, "split"): "INVALID_SPLIT",
+            ("captures", 0, "modality"): "CAPTURE_MODALITY",
+            ("captures", 0, "status"): "CAPTURE_STATUS",
+            ("annotations", 0, "status"): "ANNOTATION_STATUS",
+            ("annotations", 0, "layers", 0, "kind"): "ANNOTATION_LAYER_KIND",
+            ("target_instances", 0, "role"): "TARGET_ROLE",
+        }
+        for value in ([], {}):
+            for path, code in fields.items():
+                with self.subTest(value=value, field=path):
+                    broken = copy.deepcopy(manifest)
+                    node = broken
+                    for key in path[:-1]:
+                        node = node[key]
+                    node[path[-1]] = value
+                    self.write_manifest(broken)
+                    self.assertIn(code, self.codes())
+
+    def test_a_role_that_is_not_text_cannot_satisfy_a_required_role(self) -> None:
+        manifest = self.manifest()
+        for value in ([], {}):
+            with self.subTest(value=value):
+                broken = copy.deepcopy(manifest)
+                # The frame payload and the flatbed master are both referenced
+                # by a capture, which collects the roles of its assets.
+                broken["assets"][4]["role"] = value
+                broken["assets"][3]["role"] = value
+                self.write_manifest(broken)
+                codes = self.codes()
+                self.assertIn("TYPE_STRING", codes)
+                self.assertIn("FRAME_ASSET_ROLE", codes)
+                self.assertIn("CAPTURE_ASSET_ROLE", codes)
+
+    def test_paths_that_cannot_be_resolved_are_reported(self) -> None:
+        (self.root / "loop-a").symlink_to("loop-b")
+        (self.root / "loop-b").symlink_to("loop-a")
+        for path, code in (
+            ("assets/frame-0.json/child.txt", "ASSET_MISSING"),
+            ("assets/\x00", "INVALID_PATH"),
+            ("loop-a", "SYMLINK_ASSET"),
+        ):
+            with self.subTest(path=path):
+                manifest = self.manifest()
+                manifest["assets"][0]["path"] = path
+                self.write_manifest(manifest)
+                self.assertIn(code, self.codes())
 
     def test_acceptance_boolean_must_match_status(self) -> None:
         manifest = self.manifest()
@@ -320,6 +382,41 @@ class CapturePackageValidatorTest(unittest.TestCase):
         codes = {issue.code for issue in validate_capture_package(path)}
         self.assertIn("FRAME_FILE_ROLES", codes)
 
+    def test_arrays_and_objects_in_place_of_names_are_reported(self) -> None:
+        # A hand-edited manifest can hold any JSON value where a name or an
+        # object belongs; each must be reported like an unknown name.
+        for field, value, code in (
+            ("mode", [], "CAPTURE_MODE"),
+            ("mode", {}, "CAPTURE_MODE"),
+            ("status", [], "CAPTURE_STATUS"),
+            ("status", {}, "CAPTURE_STATUS"),
+            ("camera", [], "TYPE_OBJECT"),
+            ("camera", "camera", "TYPE_OBJECT"),
+            ("device", [], "TYPE_OBJECT"),
+            ("device", None, "TYPE_OBJECT"),
+        ):
+            with self.subTest(field=field, value=value):
+                manifest = self._manifest()
+                manifest[field] = value
+                path = self.root / "capture.json"
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                self.assertIn(code, {issue.code for issue in validate_capture_package(path)})
+
+    def test_frame_sizes_and_file_types_must_be_positive_and_named(self) -> None:
+        manifest = self._manifest()
+        frame = manifest["frames"][0]
+        frame["height"] = 0
+        frame["extensions"] = []
+        frame["files"][0]["media_type"] = " "
+        manifest["extensions"] = "not an object"
+        path = self.root / "capture.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(
+            {("INVALID_DIMENSION", "/frames/0/height"), ("TYPE_OBJECT", "/frames/0/extensions"),
+             ("EMPTY_TEXT", "/frames/0/files/0/media_type"), ("TYPE_OBJECT", "/extensions")},
+            {(issue.code, issue.pointer) for issue in validate_capture_package(path)},
+        )
+
     def test_camera_characteristics_hash_is_checked(self) -> None:
         manifest = self._manifest()
         manifest["camera"]["characteristics_file"] = self._file(
@@ -333,6 +430,46 @@ class CapturePackageValidatorTest(unittest.TestCase):
         path.write_text(json.dumps(manifest), encoding="utf-8")
         codes = {issue.code for issue in validate_capture_package(path)}
         self.assertIn("ASSET_HASH_MISMATCH", codes)
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_reports_issues_on_stderr_with_exit_status_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            broken = Path(directory) / "manifest.json"
+            broken.write_text("{}", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                status = main(["validate", str(broken)])
+            self.assertEqual(1, status)
+            self.assertEqual("", out.getvalue())
+            self.assertIn("REQUIRED /access_policy: field is required", err.getvalue())
+
+    def test_json_records_carry_code_pointer_and_message(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            broken = Path(directory) / "manifest.json"
+            broken.write_text('{"schema_version":"0.1.0","schema_version":"0.1.0"}', encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                status = main(["validate", str(broken), "--json"])
+            self.assertEqual(1, status)
+            self.assertEqual(
+                [{"code": "JSON_INVALID", "pointer": "/", "message": "duplicate key: schema_version"}],
+                json.loads(out.getvalue()),
+            )
+
+    def test_a_valid_manifest_exits_with_zero_and_says_so(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            status = main(["validate", str(FIXTURE / "manifest.json")])
+            self.assertEqual(0, main(["version"]))
+        self.assertEqual(0, status)
+        self.assertEqual(
+            [
+                f"valid benchmark manifest: {FIXTURE / 'manifest.json'}",
+                f"validator={VALIDATOR_VERSION} schema=0.1.0",
+            ],
+            out.getvalue().splitlines(),
+        )
 
 
 if __name__ == "__main__":
