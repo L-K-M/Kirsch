@@ -22,7 +22,7 @@ benchmark/
   protocol/               Human procedures and preregistration template
   schema/                 Benchmark, annotation, and capture-package contracts
   tools/                  Standard-library Python validator
-  tests/                  Validator tests and minimal checked fixture
+  tests/                  Validator tests, a minimal checked fixture and synthetic packages
   data/                   Ignored local payload root
 ```
 
@@ -39,7 +39,9 @@ release/
     software/
 ```
 
-All paths in `manifest.json` are relative POSIX paths. The validator rejects absolute paths, traversal, backslashes, symlinks, missing files, size mismatches, and hash mismatches.
+All paths in `manifest.json` are relative POSIX paths. The validator rejects absolute paths, traversal, backslashes, symlinks, missing files, size mismatches, and hash mismatches. It also enforces what the schemas ask of each field: identifiers, the enumerations, and text that must not be blank, such as the access policy and the rights basis.
+
+The tests hold the validator to the schemas. They break each rule a schema declares, once, in a complete synthetic package and require an issue every time. They also put an array or an object in place of every value: a malformed manifest must produce issues, never a traceback.
 
 ## Validate
 
