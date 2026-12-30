@@ -317,38 +317,38 @@ class Camera2BurstController(
             )
             reader.setOnImageAvailableListener({ source -> drainImages(source, openGeneration) }, imageHandler)
             imageReader = reader
+            var callbacks: CameraOpenCallbackGate<CameraDevice>? = null
+            callbacks = CameraOpenCallbackGate(
+                isCurrent = { openGeneration == generation && !closed },
+                open = { camera ->
+                    cameraDevice = camera
+                    try {
+                        createSession(camera, selected, openGeneration)
+                    } catch (error: Exception) {
+                        Log.e("Kirsch", "Unable to create camera session", error)
+                        callbacks!!.onFailure(camera, "Unable to start camera preview: ${error.message}")
+                    }
+                },
+                close = { camera ->
+                    if (cameraDevice !== camera) camera.close()
+                },
+                fail = { message -> handleCameraFailure(message) },
+            )
+            val gate = callbacks
             cameraManager.openCamera(
                 selected.cameraId,
                 cameraExecutor,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        if (openGeneration != generation || closed) {
-                            camera.close()
-                            return
-                        }
-                        cameraDevice = camera
-                        try {
-                            createSession(camera, selected, openGeneration)
-                        } catch (error: Exception) {
-                            Log.e("Kirsch", "Unable to create camera session", error)
-                            handleCameraFailure("Unable to start camera preview: ${error.message}")
-                        }
+                        gate.onOpened(camera)
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        if (openGeneration == generation && cameraDevice === camera) {
-                            handleCameraFailure("Camera disconnected")
-                        } else {
-                            camera.close()
-                        }
+                        gate.onFailure(camera, "Camera disconnected")
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
-                        if (openGeneration == generation && cameraDevice === camera) {
-                            handleCameraFailure("Camera open error: $error")
-                        } else {
-                            camera.close()
-                        }
+                        gate.onFailure(camera, "Camera open error: $error")
                     }
                 },
             )
@@ -1353,6 +1353,7 @@ class Camera2BurstController(
     }
 
     private fun handleCameraFailure(message: String) {
+        generation += 1
         status(message)
         closeCameraResources(markActiveCaptureFailed = true)
         listener.onCameraUnavailable(message)
