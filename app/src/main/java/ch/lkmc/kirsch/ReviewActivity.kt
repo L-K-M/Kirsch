@@ -395,6 +395,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         tools.append(revertButton, 8)
         content.append(tools, 12)
         zoomHelp = label(Type.NOTE, getString(R.string.review_preview_help)).apply { gravity = Gravity.CENTER }
+        scanPreview.onZoomChanged = { zoom ->
+            zoomHelp.text = if (zoom <= 1f) {
+                getString(R.string.review_preview_help)
+            } else {
+                getString(R.string.review_preview_help_zoomed, zoom)
+            }
+        }
         content.append(zoomHelp, 8)
 
         cornerEditor = CornerEditorView(this).apply {

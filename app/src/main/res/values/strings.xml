@@ -78,7 +78,21 @@
     <!-- Review screen -->
     <string name="review_title">Review scan</string>
     <string name="scan_preview_description">Finished scan. Double tap to zoom, pinch to inspect detail, or activate to toggle zoom.</string>
+    <string name="scan_preview_state_fit">Fit to screen</string>
+    <string name="scan_preview_zoom_state">Zoomed %1$.1f×</string>
     <string name="review_preview_help">Pinch or double tap to zoom</string>
+    <string name="review_preview_help_zoomed">Zoomed %1$.1f×. Double tap to fit.</string>
+    <string name="preview_action_zoom_in">Zoom in</string>
+    <string name="preview_action_zoom_out">Zoom out</string>
+    <string name="preview_action_reset_zoom">Fit to screen</string>
+    <string name="preview_action_pan_left">Pan left</string>
+    <string name="preview_action_pan_right">Pan right</string>
+    <string name="preview_action_pan_up">Pan up</string>
+    <string name="preview_action_pan_down">Pan down</string>
+    <string name="preview_panned_left">Moved left</string>
+    <string name="preview_panned_right">Moved right</string>
+    <string name="preview_panned_up">Moved up</string>
+    <string name="preview_panned_down">Moved down</string>
     <string name="review_preview_dimensions">%1$d × %2$d pixels</string>
     <string name="rotate_left">Rotate left</string>
     <string name="rotate_right">Rotate right</string>
