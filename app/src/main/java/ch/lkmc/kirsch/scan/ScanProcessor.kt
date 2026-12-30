@@ -113,7 +113,9 @@ class ScanProcessor(private val context: Context) {
             resources.addAll(listOf(fused.image, fused.confidence, fused.failure))
             val workingDirectory = File(root, "working").apply { mkdirs() }
             val fusedWorking = File(workingDirectory, "fused.png")
-            require(Imgcodecs.imwrite(fusedWorking.absolutePath, fused.image)) { "Unable to persist fused working image" }
+            ScanFileWriter.write(fusedWorking, "Unable to persist fused working image") { temporary ->
+                Imgcodecs.imwrite(temporary.absolutePath, fused.image)
+            }
             val detectedQuads = PrintGeometry.detect(fused.image)
             val selectedQuad = detectedQuads.firstOrNull() ?: PrintGeometry.fullFrame(fused.image)
             val rectified = own(PrintGeometry.rectify(fused.image, selectedQuad, intrinsics = intrinsics))
@@ -136,13 +138,21 @@ class ScanProcessor(private val context: Context) {
             val confidenceFile = File(derivatives, "confidence.png")
             val failureFile = File(derivatives, "failure.png")
             val jpegOptions = scanJpegOptions().also { resources += it }
-            require(Imgcodecs.imwrite(preview.absolutePath, rectified, jpegOptions)) { "JPEG export failed" }
+            ScanFileWriter.write(preview, "JPEG export failed") { temporary ->
+                Imgcodecs.imwrite(temporary.absolutePath, rectified, jpegOptions)
+            }
             jpegOptions.release()
             val sixteenBit = own(Mat())
             rectified.convertTo(sixteenBit, CvType.CV_16UC3, 257.0)
-            require(Imgcodecs.imwrite(tiff.absolutePath, sixteenBit)) { "TIFF export failed" }
-            require(Imgcodecs.imwrite(confidenceFile.absolutePath, confidence)) { "Confidence export failed" }
-            require(Imgcodecs.imwrite(failureFile.absolutePath, failure)) { "Failure export failed" }
+            ScanFileWriter.write(tiff, "TIFF export failed") { temporary ->
+                Imgcodecs.imwrite(temporary.absolutePath, sixteenBit)
+            }
+            ScanFileWriter.write(confidenceFile, "Confidence export failed") { temporary ->
+                Imgcodecs.imwrite(temporary.absolutePath, confidence)
+            }
+            ScanFileWriter.write(failureFile, "Failure export failed") { temporary ->
+                Imgcodecs.imwrite(temporary.absolutePath, failure)
+            }
             sixteenBit.release()
             val advice = JSONArray(captureAdvice(captureRecord, registrationReport, usedFusion).map { it.manifestValue })
             val reportFile = File(root, "processing-report.json")
