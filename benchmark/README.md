@@ -51,10 +51,14 @@ python3 benchmark/tools/kirsch_benchmark.py validate \
   benchmark/tests/fixtures/development/manifest.json
 python3 benchmark/tools/kirsch_benchmark.py validate-capture \
   /path/to/capture/capture.json
+python3 benchmark/tools/kirsch_benchmark.py validate-scan \
+  /path/to/export/scans/<scan_id>/scan.json
 python3 -m unittest discover -s benchmark/tests
 ```
 
 Use `--json` for stable diagnostic records in ingestion jobs.
+
+`validate-scan` checks the acquisition that produced the scan as well. It pairs `scans/<scan_id>/` with `acquisitions/<scan_id>/capture.json` or `captures/<scan_id>/capture.json`, and `scans/product/<scan_id>/` with `captures/<scan_id>/capture.json`, which is how the app's own storage keeps them.
 
 ## Collection Order
 

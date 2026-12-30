@@ -1399,6 +1399,39 @@ def _validate_capture_package_frames(
         validator.issue("TIMESTAMP_ORDER", "/frames", "timestamps must strictly increase")
 
 
+def _acquisition_candidates(root: Path, scan_id: str) -> list[tuple[Path, str]]:
+    """Where the capture.json that produced a scan may sit, preferred first.
+
+    A zip export pairs scans/<id>/scan.json with acquisitions/<id>/capture.json.
+    The app's own storage, copied off a device, keeps captures/<id>/capture.json
+    beside scans/product/<id>/scan.json. A data drop may keep captures/<id>/
+    beside scans/<id>/. Labels name the path with <scan_id> in its place.
+    """
+    if not ID_PATTERN.fullmatch(scan_id):
+        # The id becomes a folder name; anything else could climb out of the tree.
+        return []
+    shared = root.parent.parent
+    exported = "acquisitions/<scan_id>/capture.json"
+    stored = "captures/<scan_id>/capture.json"
+    if root.parent.name == "scans":
+        return [
+            (shared / "acquisitions" / scan_id / "capture.json", exported),
+            (shared / "captures" / scan_id / "capture.json", stored),
+        ]
+    if root.parent.name == "product" and root.parent.parent.name == "scans":
+        return [(shared.parent / "captures" / scan_id / "capture.json", stored)]
+    return []
+
+
+def _acquisition_missing(candidates: list[tuple[Path, str]]) -> str:
+    if not candidates:
+        return (
+            "place the scan under scans/<scan_id>/ (a zip export) or "
+            "scans/product/<scan_id>/ (app storage) so its paired capture.json can be found"
+        )
+    return f"paired {' or '.join(label for _, label in candidates)} is required"
+
+
 def _validate_capture_file_record(
     validator: Validator,
     file_record: Any,
@@ -1614,19 +1647,14 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
             validator.issue("SOURCE_RETENTION", "/source_retained", "must be true")
         if state == "accepted" and "accepted_utc" not in data:
             validator.issue("ACCEPTED_TIMESTAMP", "/accepted_utc", "accepted scan requires timestamp")
-        acquisition_file = None
-        if validator.root.parent.name == "scans":
-            acquisition_file = (
-                validator.root.parent.parent
-                / "acquisitions"
-                / str(data.get("scan_id"))
-                / "capture.json"
-            )
-        if acquisition_file is None or not acquisition_file.is_file():
+        # The scan's own folders say where its acquisition is kept.
+        candidates = _acquisition_candidates(validator.root, str(data.get("scan_id")))
+        acquisition_file = next((path for path, _ in candidates if path.is_file()), None)
+        if acquisition_file is None:
             validator.issue(
                 "ACQUISITION_MISSING",
                 "/acquisition_manifest",
-                "paired acquisitions/<scan_id>/capture.json is required",
+                _acquisition_missing(candidates),
             )
         else:
             acquisition = validator.inspect_file(acquisition_file, "/acquisition_manifest")

@@ -116,4 +116,6 @@ Exported scan graphs can be checked without OpenCV:
 python3 benchmark/tools/kirsch_benchmark.py validate-scan /path/to/scan.json
 ```
 
+`validate-scan` also checks the acquisition that produced the scan. It looks for `acquisitions/<scan_id>/capture.json` beside the `scans/` tree, as a zip export holds it, or for `captures/<scan_id>/capture.json`, beside `scans/` or beside `scans/product/` as the app's own storage holds it. A scan anywhere else is reported without its acquisition.
+
 Native emulator tests exercise the actual OpenCV registration/fusion pipeline, I420 processing, manual cropping, rotation, visible review pixels, crop drafts, and one-tap saving. CI runs these tests separately from JVM policies. Synthetic moving-glare tests are regression evidence; they do not establish superior quality on physical glossy prints. Use the benchmark capture protocol to compare current Kirsch, the phone camera, and PhotoScan under matched lighting and framing.
