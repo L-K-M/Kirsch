@@ -103,43 +103,59 @@ class MainActivityTest : InstrumentationTestCase() {
         assertEquals(0, reviewMonitor.hits)
     }
 
-    fun testDeniedPermissionShowsRecoveryPanelInsteadOfReprompting() {
+    fun testDeniedPermissionPersistsMarkerAndShowsRecovery() {
         val context = instrumentation.targetContext
         val preferences = MainActivity.preferences(context)
         val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
         try {
-            instrumentation.uiAutomation.revokeRuntimePermission(context.packageName, Manifest.permission.CAMERA)
-            preferences.edit()
-                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, true)
-                .commit()
+            preferences.edit().remove(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED).commit()
             onMain {
-                val start = MainActivity::class.java
-                    .getDeclaredMethod("startCameraIfReady")
-                    .apply { isAccessible = true }
-                start.invoke(activity)
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_DENIED),
+                )
             }
             instrumentation.waitForIdleSync()
             onMain {
                 val permission = field("permissionView").get(activity) as View
-                assertTrue("A denied camera permission should use the recovery panel", permission.isShown)
+                assertTrue("A denied camera permission should show the recovery panel", permission.isShown)
+                val persisted = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+                assertTrue("The denial should be remembered for later launches", persisted)
+                assertEquals(
+                    "A cold start with missing permission uses the recovery panel",
+                    CameraPermissionStep.SHOW_RECOVERY,
+                    cameraPermissionStep(granted = false, requestedBefore = persisted),
+                )
+                assertEquals(
+                    "A first request still uses the system prompt",
+                    CameraPermissionStep.REQUEST,
+                    cameraPermissionStep(granted = false, requestedBefore = false),
+                )
             }
         } finally {
-            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
             preferences.edit()
                 .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, previous)
                 .commit()
         }
     }
 
-    fun testGrantingPermissionClearsRequestMarker() {
+    fun testGrantingPermissionClearsPersistedMarker() {
         val context = instrumentation.targetContext
         val preferences = MainActivity.preferences(context)
         val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
         try {
-            preferences.edit()
-                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, true)
-                .commit()
+            preferences.edit().remove(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED).commit()
             onMain {
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_DENIED),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                assertTrue(preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false))
                 activity.onRequestPermissionsResult(
                     100,
                     arrayOf(Manifest.permission.CAMERA),
