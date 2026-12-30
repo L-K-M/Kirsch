@@ -27,8 +27,11 @@ import ch.lkmc.kirsch.scan.CaptureAdvice
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
 import ch.lkmc.kirsch.scan.ScanManifestStore
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import kotlin.math.abs
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.opencv.core.Point
 
@@ -194,8 +197,10 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     },
                     onFailure = {
                         failed = true
+                        scanPreview.releaseImage()
+                        cornerEditor.releaseImage()
                         setBusy(false)
-                        val failure = getString(R.string.review_load_failed, it.message ?: it.javaClass.simpleName)
+                        val failure = getString(R.string.review_load_failed, loadFailureDetail(it))
                         status.text = if (statusOverride == null) failure else "$statusOverride\n$failure"
                     },
                 )
@@ -204,42 +209,79 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }, "kirsch-scan-load").start()
     }
 
+    private fun loadFailureDetail(error: Throwable): String = when (ReviewLoadErrors.classify(error)) {
+        ReviewLoadFailure.MISSING_FILE -> getString(R.string.review_load_missing_file)
+        ReviewLoadFailure.DAMAGED_DATA -> getString(R.string.review_load_damaged_data)
+        ReviewLoadFailure.UNREADABLE_IMAGE -> getString(R.string.review_load_unreadable_image)
+        ReviewLoadFailure.UNREADABLE_FILE -> getString(R.string.review_load_unreadable_file)
+        ReviewLoadFailure.INVALID_CORNERS -> getString(R.string.review_load_invalid_corners)
+        ReviewLoadFailure.OUT_OF_MEMORY -> getString(R.string.review_load_out_of_memory)
+        ReviewLoadFailure.UNKNOWN -> getString(R.string.review_load_unknown)
+    }
+
     private fun readScan(): LoadedScan {
+        try {
+            return readScanFiles()
+        } catch (error: ReviewLoadException) {
+            throw error
+        } catch (error: OutOfMemoryError) {
+            throw ReviewLoadException(ReviewLoadFailure.OUT_OF_MEMORY, error)
+        } catch (error: FileNotFoundException) {
+            throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE, error)
+        } catch (error: IOException) {
+            throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_FILE, error)
+        } catch (error: JSONException) {
+            throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA, error)
+        } catch (error: IllegalArgumentException) {
+            throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA, error)
+        }
+    }
+
+    private fun readScanFiles(): LoadedScan {
         val manifest = ScanManifestStore.read(manifestFile)
-        val root = requireNotNull(manifestFile.parentFile)
-        val working = File(root, manifest.getString("working_image_path"))
+        val root = manifestFile.parentFile ?: throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
+        val workingRelative = manifest.optString("working_image_path").takeIf(String::isNotBlank)
+            ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
+        val working = File(root, workingRelative)
+        if (!working.isFile) throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(working, 1800) }
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(working.absolutePath, options))
+        val bitmap = BitmapFactory.decodeFile(working.absolutePath, options)
+            ?: throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
         var previewBitmap: Bitmap? = null
         try {
             val accepted = manifest.optString("state") == "accepted"
             val extensions = manifest.optJSONObject("extensions")
-            val outputPath = if (accepted) {
+            val manifestPreview = manifest.optString("preview_path").takeIf(String::isNotBlank)
+            val outputPath = (if (accepted) {
                 extensions?.optString("gallery_source_path")?.takeIf(String::isNotBlank)
-                    ?: manifest.getString("preview_path")
             } else {
-                manifest.getString("preview_path")
-            }
+                null
+            }) ?: manifestPreview ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
             val output = File(root, outputPath)
+            if (!output.isFile) throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(output.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
+            }
             val previewOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize(output, 3000) }
-            val decodedPreview = requireNotNull(BitmapFactory.decodeFile(output.absolutePath, previewOptions)) {
-                "Unable to load the finished scan"
-            }
+            val decodedPreview = BitmapFactory.decodeFile(output.absolutePath, previewOptions)
+                ?: throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
             previewBitmap = decodedPreview
-            val quadRecord = if (manifest.has("manual_quad")) {
-                manifest.getJSONObject("manual_quad")
-            } else {
-                manifest.getJSONObject("selected_quad")
-            }
-            val selected = quadRecord.getJSONArray("normalized_points")
+            val quadRecord = manifest.optJSONObject(if (manifest.has("manual_quad")) "manual_quad" else "selected_quad")
+                ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
+            val selected = quadRecord.optJSONArray("normalized_points")
+                ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
             val points = (0 until selected.length()).map { index ->
-                val point = selected.getJSONArray(index)
-                Point(point.getDouble(0), point.getDouble(1))
+                val point = selected.optJSONArray(index)
+                    ?: throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
+                if (point.length() < 2) throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
+                Point(point.optDouble(0, Double.NaN), point.optDouble(1, Double.NaN))
             }
-            require(points.size == 4 && points.all { it.x.isFinite() && it.y.isFinite() && it.x in 0.0..1.0 && it.y in 0.0..1.0 }) {
-                "The saved print corners are invalid"
+            if (points.size != 4 || points.any {
+                    !it.x.isFinite() || !it.y.isFinite() || it.x !in 0.0..1.0 || it.y !in 0.0..1.0
+                }) {
+                throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
             }
             val exported = manifest.optJSONObject("extensions")?.has("gallery_uri") == true
             val restoredLabel = activeRecipe(manifest, outputPath)
@@ -543,6 +585,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val draft = cornerEditor.normalizedPoints()
         status.text = message
         setBusy(true)
+        scroll.scrollTo(0, 0)
         ReviewOperations.start(
             manifestFile, message, draft,
             if (draftPolicy == DraftPolicy.RESET) ReviewOperations.DraftPolicy.RESET else ReviewOperations.DraftPolicy.PRESERVE,
@@ -562,6 +605,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val message = getString(R.string.saving_scan)
         status.text = message
         setBusy(true)
+        scroll.scrollTo(0, 0)
         val scanManifest = manifestFile
         val exporter = ScanGalleryExporter(applicationContext)
         ReviewOperations.start(

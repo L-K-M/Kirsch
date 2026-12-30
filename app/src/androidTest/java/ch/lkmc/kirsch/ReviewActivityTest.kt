@@ -280,6 +280,75 @@ class ReviewActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testMissingScanFileShowsFriendlyFailureWithoutAPath() {
+        val manifest = createScan("review")
+        File(directory, "working.jpg").delete()
+        activity = instrumentation.startActivitySync(
+            ReviewActivity.intent(instrumentation.targetContext, manifest).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val context = instrumentation.targetContext
+        val expected = context.getString(R.string.review_load_failed, context.getString(R.string.review_load_missing_file))
+        val deadline = System.nanoTime() + 10_000_000_000L
+        var message = ""
+        while (message.isEmpty() && System.nanoTime() < deadline) {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val root = activity?.window?.decorView ?: return@runOnMainSync
+                message = descendants(root).filterIsInstance<TextView>()
+                    .map { it.text.toString() }
+                    .firstOrNull { it.contains(context.getString(R.string.review_load_failed, "")) } ?: ""
+            }
+            if (message.isEmpty()) Thread.sleep(50)
+        }
+        assertEquals(expected, message)
+        assertFalse("Failure must not expose a storage path", message.contains(directory.absolutePath))
+        assertFalse(message.contains("Required value was null"))
+        instrumentation.runOnMainSync {
+            val root = requireNotNull(activity).window.decorView
+            val retry = descendants(root).filterIsInstance<Button>()
+                .single { it.text == context.getString(R.string.retry) }
+            assertTrue(retry.isShown)
+            assertTrue(retry.isEnabled)
+        }
+    }
+
+    fun testStartingAnOperationScrollsToTheRunningStatus() {
+        openScan(createScan("review"))
+        instrumentation.runOnMainSync {
+            val current = requireNotNull(activity)
+            val density = current.resources.displayMetrics.density
+            current.window.setLayout((320 * density).toInt(), (640 * density).toInt())
+        }
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            val scroll = requireNotNull(findView(requireNotNull(activity).window.decorView, ScrollView::class.java))
+            scroll.scrollTo(0, 100000)
+            assertTrue("Content should be taller than the phone viewport", scroll.scrollY > 0)
+        }
+        val started = CountDownLatch(1)
+        val allowCompletion = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        try {
+            startDelayedOperation(started, allowCompletion, completed) { manifestFile() }
+            assertTrue("The operation should start", started.await(5, TimeUnit.SECONDS))
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val root = requireNotNull(activity).window.decorView
+                val scroll = requireNotNull(findView(root, ScrollView::class.java))
+                assertEquals(0, scroll.scrollY)
+                val status = descendants(root).filterIsInstance<TextView>()
+                    .single { it.text.toString() == "Running delayed review operation" }
+                assertVisibleView(status, "The running operation message should stay visible")
+            }
+        } finally {
+            allowCompletion.countDown()
+            assertTrue("The delayed operation should finish", completed.await(10, TimeUnit.SECONDS))
+        }
+        awaitMessage(instrumentation.targetContext.getString(R.string.derivative_created))
+    }
+
+    private fun manifestFile(): File = File(directory, "scan.json")
+
     fun testRotateUpdatesTheVisibleDeliverable() {
         openScan(createScan("review"))
         instrumentation.runOnMainSync {

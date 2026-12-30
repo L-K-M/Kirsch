@@ -111,6 +111,13 @@
     <string name="review_advice_finish_sweep">The scan finished early. Reflections may remain.</string>
     <string name="loading_scan">Loading your scan…</string>
     <string name="review_load_failed">Couldn’t load the scan. %1$s</string>
+    <string name="review_load_missing_file">A scan file is missing from storage.</string>
+    <string name="review_load_damaged_data">The scan details are damaged.</string>
+    <string name="review_load_unreadable_image">The scan image could not be opened.</string>
+    <string name="review_load_unreadable_file">A scan file could not be read.</string>
+    <string name="review_load_invalid_corners">The saved print corners are invalid.</string>
+    <string name="review_load_out_of_memory">There isn’t enough memory to open this scan.</string>
+    <string name="review_load_unknown">The scan could not be opened.</string>
     <string name="scan_state_failed">Processing failed. Tap to retry.</string>
     <string name="retry_scan_title">Retry processing?</string>
     <string name="retry_scan_message">Your captured photos are retained. Kirsch can try processing them again.\n\n%1$s</string>
