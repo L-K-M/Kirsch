@@ -242,28 +242,32 @@ class ScanProcessor(private val context: Context) {
         val captureId = captureManifest.parentFile?.name ?: return
         val root = File(scanRoot(), captureId)
         val existing = File(root, "scan.json")
-        val previous = if (existing.isFile) {
-            runCatching { JSONObject(existing.readText()) }.getOrNull()
-        } else {
-            null
+        // Inspect and rewrite the manifest in one transaction so a completion
+        // or acceptance committed on another thread cannot be overwritten.
+        ScanManifestStore.locked {
+            val previous = if (existing.isFile) {
+                runCatching { JSONObject(existing.readText()) }.getOrNull()
+            } else {
+                null
+            }
+            // A completed scan is immutable. A late or repeated failure callback
+            // must not replace its derivative graph with a failed placeholder.
+            if (previous?.optString("state") in setOf("review", "accepted")) return@locked
+            check(root.mkdirs() || root.isDirectory) { "Unable to create scan directory: $root" }
+            val manifest = JSONObject()
+                .put("schema_version", previous?.optString("schema_version")?.takeIf(String::isNotBlank) ?: "1.0.0")
+                .put("scan_id", previous?.optString("scan_id")?.takeIf(String::isNotBlank) ?: captureId)
+                .put("state", "failed")
+                .put("processing_attempt", previous?.optInt("processing_attempt", 1)?.takeIf { it > 0 } ?: 1)
+                .put(
+                    "acquisition_manifest",
+                    previous?.optString("acquisition_manifest")?.takeIf(String::isNotBlank) ?: "capture-package:$captureId",
+                )
+                .put("error", error.message ?: error.javaClass.simpleName)
+            previous?.optString("created_utc")?.takeIf(String::isNotBlank)?.let { manifest.put("created_utc", it) }
+            previous?.optString("acquisition_sha256")?.takeIf(String::isNotBlank)?.let { manifest.put("acquisition_sha256", it) }
+            ScanManifestStore.write(existing, manifest)
         }
-        // A completed scan is immutable. A late or repeated failure callback
-        // must not replace its derivative graph with a failed placeholder.
-        if (previous?.optString("state") in setOf("review", "accepted")) return
-        check(root.mkdirs() || root.isDirectory) { "Unable to create scan directory: $root" }
-        val manifest = JSONObject()
-            .put("schema_version", previous?.optString("schema_version")?.takeIf(String::isNotBlank) ?: "1.0.0")
-            .put("scan_id", previous?.optString("scan_id")?.takeIf(String::isNotBlank) ?: captureId)
-            .put("state", "failed")
-            .put("processing_attempt", previous?.optInt("processing_attempt", 1)?.takeIf { it > 0 } ?: 1)
-            .put(
-                "acquisition_manifest",
-                previous?.optString("acquisition_manifest")?.takeIf(String::isNotBlank) ?: "capture-package:$captureId",
-            )
-            .put("error", error.message ?: error.javaClass.simpleName)
-        previous?.optString("created_utc")?.takeIf(String::isNotBlank)?.let { manifest.put("created_utc", it) }
-        previous?.optString("acquisition_sha256")?.takeIf(String::isNotBlank)?.let { manifest.put("acquisition_sha256", it) }
-        ScanManifestStore.write(existing, manifest)
     }
 
     private fun writeState(file: File, captureId: String, state: ScanState, processingAttempt: Int) {

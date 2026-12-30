@@ -9,6 +9,8 @@ import ch.lkmc.kirsch.geometry.PrintGeometry
 import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.opencv.android.OpenCVLoader
@@ -184,6 +186,51 @@ class ScanPipelineTest : InstrumentationTestCase() {
             assertEquals("a".repeat(64), after.getString("acquisition_sha256"))
             assertEquals(3, after.getInt("processing_attempt"))
         } finally {
+            capture.deleteRecursively()
+            product.deleteRecursively()
+        }
+    }
+
+    fun testRecordingFailureWaitsForTheManifestTransaction() {
+        val context = instrumentation.targetContext
+        val processor = ScanProcessor(context)
+        val captureId = "failure-lock-${UUID.randomUUID()}"
+        val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+        val product = File(processor.scanRoot(), captureId)
+        val locked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            check(product.mkdirs())
+            val manifest = File(product, "scan.json")
+            manifest.writeText(JSONObject()
+                .put("schema_version", "1.0.0")
+                .put("scan_id", captureId)
+                .put("state", "review")
+                .put("acquisition_manifest", "capture-package:$captureId")
+                .put("derivatives", JSONArray())
+                .toString())
+            val holder = Thread {
+                ScanManifestStore.locked {
+                    locked.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+            }
+            holder.start()
+            assertTrue(locked.await(5, TimeUnit.SECONDS))
+            val finished = CountDownLatch(1)
+            val failure = Thread {
+                processor.markFailed(File(capture, "capture.json"), IllegalStateException("late failure"))
+                finished.countDown()
+            }
+            failure.start()
+            assertFalse("markFailed must wait for the manifest lock", finished.await(300, TimeUnit.MILLISECONDS))
+            release.countDown()
+            assertTrue(finished.await(5, TimeUnit.SECONDS))
+            holder.join(5000)
+            failure.join(5000)
+            assertEquals("review", ScanManifestStore.read(manifest).getString("state"))
+        } finally {
+            release.countDown()
             capture.deleteRecursively()
             product.deleteRecursively()
         }
