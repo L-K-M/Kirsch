@@ -257,12 +257,19 @@ class CornerEditorView(context: Context) : View(context) {
         // grab radius from the handle). Keep sampling the exact corner.
         getWindowVisibleDisplayFrame(windowFrame)
         getLocationOnScreen(screenLocation)
-        val above = touchY + screenLocation[1] - windowFrame.top
-        val below = windowFrame.height() - above
-        val clearance = context.dp(LOUPE_CLEARANCE_DP)
-        val offset = clearance + loupe.height / 2f
-        val windowY = if (above >= clearance + loupe.height || above >= below) touchY - offset else touchY + offset
-        loupe.show(handle.first, handle.second, touchX, windowY)
+        val clearance = context.dp(LOUPE_CLEARANCE_DP).toFloat()
+        val (windowX, windowY) = LoupePlacement.center(
+            touchX = touchX,
+            touchY = touchY,
+            visibleLeft = (windowFrame.left - screenLocation[0]).toFloat(),
+            visibleTop = (windowFrame.top - screenLocation[1]).toFloat(),
+            visibleRight = (windowFrame.right - screenLocation[0]).toFloat(),
+            visibleBottom = (windowFrame.bottom - screenLocation[1]).toFloat(),
+            width = loupe.width.toFloat(),
+            height = loupe.height.toFloat(),
+            clearance = clearance,
+        )
+        loupe.show(handle.first, handle.second, windowX, windowY)
     }
 
     private fun updateCorner(x: Float, y: Float) {
