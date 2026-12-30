@@ -1031,6 +1031,49 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testI420PayloadIsVerifiedBeforeDecode() {
+        val directory = File(instrumentation.targetContext.cacheDir, "i420-${UUID.randomUUID()}")
+        check(directory.mkdirs())
+        val payload = File(directory, "frame.i420")
+        val manifest = File(directory, "capture.json")
+        fun writeManifest(width: Int, height: Int, record: JSONObject) {
+            manifest.writeText(JSONObject()
+                .put("status", "accepted").put("mode", "yuv-420-888")
+                .put("frames", JSONArray().put(JSONObject()
+                    .put("frame_index", 0).put("width", width).put("height", height)
+                    .put("files", JSONArray().put(record))))
+                .toString())
+        }
+        try {
+            val bytes = ByteArray(24) { (it * 7).toByte() }
+            payload.writeBytes(bytes)
+            val validRecord = assetRecord(payload, "i420")
+            writeManifest(4, 4, validRecord)
+            val frames = CaptureFrameLoader.load(directory).second
+            try {
+                assertEquals(1, frames.size)
+                assertEquals(4, frames.single().bgr.cols())
+                assertEquals(4, frames.single().bgr.rows())
+            } finally {
+                frames.forEach { it.bgr.release() }
+            }
+
+            payload.writeBytes(ByteArray(24) { (bytes[it].toInt() xor 0x55).toByte() })
+            writeManifest(4, 4, validRecord)
+            val tampered = runCatching { CaptureFrameLoader.load(directory) }.exceptionOrNull()
+            assertTrue("Tampered payload was accepted", tampered is IllegalArgumentException)
+            assertTrue("Tampered payload failed for the wrong reason: ${tampered!!.message}", tampered.message.orEmpty().contains("hash mismatch"))
+
+            payload.writeBytes(bytes)
+            writeManifest(2, 2, assetRecord(payload, "i420"))
+            val mismatched = runCatching { CaptureFrameLoader.load(directory) }.exceptionOrNull()
+            assertTrue("Mismatched dimensions were accepted", mismatched is IllegalArgumentException)
+            assertTrue("Mismatched dimensions failed for the wrong reason: ${mismatched!!.message}", mismatched.message.orEmpty().contains("Invalid I420 byte count"))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     fun testShiftedViewsRemoveMovingGlareWithoutLosingTexture() {
         val clean = texturedColorImage()
         val shifts = listOf(0 to 0, 8 to -3, -7 to 5, 5 to 8, -4 to -8)
