@@ -2,6 +2,7 @@ package ch.lkmc.kirsch.sharing
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -180,6 +181,33 @@ class ScanExportTest : InstrumentationTestCase() {
         }
     }
 
+    fun testShareStagingKeepsAFreshUriAfterCleanupWithTheSameCaptureTime() {
+        val context = instrumentation.targetContext
+        val manifest = createScan(state = "review", width = 64, height = 48, color = 0xFFCC2222.toInt())
+        val first = ScanShareExporter(context).stage(manifest.manifest, "derivatives/active.jpg")
+        stagedFiles += first.file
+        val firstPixels = requireNotNull(context.contentResolver.openInputStream(first.uri)).use { it.readBytes() }
+        val shares = requireNotNull(first.file.parentFile)
+        first.file.setLastModified(1_000L)
+        ShareStore.prune(shares, now = 1_000L + ShareStore.MAX_AGE_MS + 1L)
+        assertFalse(first.file.exists())
+        assertTrue("A cleaned-up share URI must not resolve again", runCatching {
+            context.contentResolver.openInputStream(first.uri)?.use { it.readBytes() }
+        }.isFailure)
+
+        writeJpeg(manifest.preview, 64, 48, 0xFF2222CC.toInt())
+        val second = ScanShareExporter(context).stage(manifest.manifest, "derivatives/active.jpg")
+        stagedFiles += second.file
+        assertFalse(first.uri == second.uri)
+        assertFalse(first.file.name == second.file.name)
+        assertEquals(ShareStore.displayName(first.file.name), ShareStore.displayName(second.file.name))
+        val secondPixels = requireNotNull(context.contentResolver.openInputStream(second.uri)).use { it.readBytes() }
+        val firstCenter = centerPixel(firstPixels)
+        val secondCenter = centerPixel(secondPixels)
+        assertTrue("First share should hold the red image", Color.red(firstCenter) > Color.blue(firstCenter))
+        assertTrue("Second share should hold the blue image, not rebind the old URI", Color.blue(secondCenter) > Color.red(secondCenter))
+    }
+
     fun testShareStagesAcceptedScansAndRejectsMissingOutsideOrNonJpegSources() {
         val accepted = createScan(state = "accepted", width = 64, height = 48)
         val context = instrumentation.targetContext
@@ -223,9 +251,11 @@ class ScanExportTest : InstrumentationTestCase() {
         val privateFile = File(context.cacheDir, "not-a-share-${UUID.randomUUID()}.jpg").apply {
             writeBytes(byteArrayOf(1))
         }
+        val pending = ShareStore.prepare(File(context.cacheDir, ShareStore.DIRECTORY), "Kirsch-pending.jpg")
         try {
             for (uri in listOf(
                 Uri.parse("content://$authority/${privateFile.name}"),
+                Uri.parse("content://$authority/${pending.file.name}"),
                 Uri.parse("content://$authority/share-..%2F${privateFile.name}"),
                 Uri.parse("content://$authority/share-missing.jpg"),
                 Uri.parse("content://$authority/"),
@@ -240,6 +270,7 @@ class ScanExportTest : InstrumentationTestCase() {
                 context.contentResolver.openFileDescriptor(staged.uri, "w")?.close()
             }.isFailure)
         } finally {
+            ShareStore.discard(pending)
             privateFile.delete()
         }
     }
@@ -252,11 +283,12 @@ class ScanExportTest : InstrumentationTestCase() {
         height: Int,
         scale: JSONObject? = null,
         previewPath: String = "derivatives/active.jpg",
+        color: Int = 0xFF336699.toInt(),
     ): Fixture {
         val root = File(directory, "scan-${UUID.randomUUID()}").apply { mkdirs() }
         val preview = File(root, previewPath)
         preview.parentFile?.mkdirs()
-        writeJpeg(preview, width, height)
+        writeJpeg(preview, width, height, color)
         val suffix = previewPath.substringAfterLast('.', "jpg")
         val record = JSONObject()
             .put("scan_id", "test-scan")
@@ -283,9 +315,18 @@ class ScanExportTest : InstrumentationTestCase() {
         return Fixture(File(root, "scan.json").apply { writeText(record.toString()) }, root, preview)
     }
 
-    private fun writeJpeg(file: File, width: Int, height: Int) {
+    private fun centerPixel(bytes: ByteArray): Int {
+        val image = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+        try {
+            return image.getPixel(image.width / 2, image.height / 2)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    private fun writeJpeg(file: File, width: Int, height: Int, color: Int = 0xFF336699.toInt()) {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(0xFF336699.toInt())
+        bitmap.eraseColor(color)
         file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
         bitmap.recycle()
     }
