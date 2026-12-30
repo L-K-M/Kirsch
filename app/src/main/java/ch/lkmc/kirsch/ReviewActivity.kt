@@ -20,6 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
+import ch.lkmc.kirsch.derivative.DerivativeChain
+import ch.lkmc.kirsch.derivative.DerivativeNode
 import ch.lkmc.kirsch.derivative.DerivativeStore
 import ch.lkmc.kirsch.derivative.DerivativeStore.Rotation
 import ch.lkmc.kirsch.derivative.RestorationRecipe
@@ -287,17 +289,23 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }
     }
 
-    /** The recipe label of the active output, or null when it is unrestored. */
+    /** The restoration chain label of the active output, or null when it is unrestored. */
     private fun activeRecipe(manifest: JSONObject, preview: String): String? {
         val derivatives = manifest.optJSONArray("derivatives") ?: return null
-        for (index in derivatives.length() - 1 downTo 0) {
-            val entry = derivatives.optJSONObject(index) ?: continue
-            if (entry.optString("path") != preview) continue
-            if (entry.optString("kind") != "restored") return null
-            val recipe = entry.optString("recipe")
-            return restorationLabel(recipe)
+        val nodes = (0 until derivatives.length()).mapNotNull { index ->
+            val entry = derivatives.optJSONObject(index) ?: return@mapNotNull null
+            val path = entry.optString("path")
+            if (path.isBlank()) return@mapNotNull null
+            DerivativeNode(
+                path,
+                entry.optString("kind"),
+                entry.optString("recipe"),
+                entry.optString("parent_path").takeIf(String::isNotBlank),
+            )
         }
-        return null
+        val recipes = DerivativeChain.restorationRecipes(nodes, preview)
+        if (recipes.isEmpty()) return null
+        return recipes.map(::restorationLabel).distinct().joinToString(" · ")
     }
 
     private fun activeOutputLabel(manifest: JSONObject, preview: String, restoredLabel: String?): String {
