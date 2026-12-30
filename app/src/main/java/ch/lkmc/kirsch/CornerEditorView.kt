@@ -8,8 +8,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.math.hypot
 import org.opencv.core.Point
 
@@ -19,6 +22,15 @@ class CornerEditorView(context: Context) : View(context) {
     private companion object {
         const val GRAB_RADIUS_DP = 48f
         const val LOUPE_CLEARANCE_DP = 96
+
+        // Framework-generated IDs keep custom actions stable without new
+        // resource entries that other review changes might also add.
+        val ACTION_NEXT = View.generateViewId()
+        val ACTION_PREVIOUS = View.generateViewId()
+        val ACTION_LEFT = View.generateViewId()
+        val ACTION_RIGHT = View.generateViewId()
+        val ACTION_UP = View.generateViewId()
+        val ACTION_DOWN = View.generateViewId()
     }
 
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -37,6 +49,10 @@ class CornerEditorView(context: Context) : View(context) {
     }
     private val handleHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xB3000000.toInt()
+        style = Paint.Style.FILL
+    }
+    private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.gold)
         style = Paint.Style.FILL
     }
     private val reticlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -64,6 +80,8 @@ class CornerEditorView(context: Context) : View(context) {
     private val gutter = context.dp(16)
     private val destination = RectF()
     private var activeCorner = -1
+    private var selectedCorner = 0
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var grabOffsetX = 0f
     private var grabOffsetY = 0f
     private var magnifier: android.widget.Magnifier? = null
@@ -82,6 +100,9 @@ class CornerEditorView(context: Context) : View(context) {
     init {
         contentDescription = context.getString(R.string.corner_editor_description)
         minimumHeight = (280 * resources.displayMetrics.density).toInt()
+        isFocusable = true
+        defaultFocusHighlightEnabled = false
+        updateStateDescription()
     }
 
     fun setImage(value: Bitmap, rotation: Int) {
@@ -93,7 +114,11 @@ class CornerEditorView(context: Context) : View(context) {
     }
 
     fun setNormalizedPoints(value: List<Point>) {
-        if (value.size == 4) points = value.map { Point(it.x, it.y) }.toMutableList()
+        if (value.size == 4) {
+            points = value.map { Point(it.x, it.y) }.toMutableList()
+            selectedCorner = selectedCorner.coerceIn(points.indices)
+            updateStateDescription()
+        }
         invalidate()
     }
 
@@ -103,6 +128,10 @@ class CornerEditorView(context: Context) : View(context) {
         magnifier?.dismiss()
         bitmap?.recycle()
         bitmap = null
+        destination.setEmpty()
+        activeCorner = -1
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -146,6 +175,7 @@ class CornerEditorView(context: Context) : View(context) {
             canvas.drawLine(first.first, first.second, second.first, second.second, edgePaint)
         }
         val radius = 12 * resources.displayMetrics.density
+        val selectedRadius = 4 * resources.displayMetrics.density
         displayPoints.forEachIndexed { index, point ->
             if (index == activeCorner) {
                 // While dragging, the pixels at the corner must stay visible
@@ -166,6 +196,9 @@ class CornerEditorView(context: Context) : View(context) {
             } else {
                 canvas.drawCircle(point.first, point.second, radius + handleHaloWidth, handleHaloPaint)
                 canvas.drawCircle(point.first, point.second, radius, handlePaint)
+                if (isEnabled && index == selectedCorner) {
+                    canvas.drawCircle(point.first, point.second, selectedRadius, selectedPaint)
+                }
             }
         }
     }
@@ -176,13 +209,89 @@ class CornerEditorView(context: Context) : View(context) {
             // A mid-drag disable would otherwise swallow ACTION_UP and leave
             // the magnifier frozen on screen.
             activeCorner = -1
+            activePointerId = MotionEvent.INVALID_POINTER_ID
             magnifier?.dismiss()
             invalidate()
         }
     }
 
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        invalidate()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (!isEnabled || bitmap == null) return super.onKeyDown(keyCode, event)
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                moveSelected(-CornerAdjustment.STEP, 0.0)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                moveSelected(CornerAdjustment.STEP, 0.0)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                moveSelected(0.0, -CornerAdjustment.STEP)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                moveSelected(0.0, CornerAdjustment.STEP)
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
+                selectCorner(CornerAdjustment.cycle(selectedCorner, points.size, forward = true))
+                true
+            }
+            else -> super.onKeyDown(keyCode, event)
+        }
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (!isEnabled || bitmap == null) return
+        info.addAction(action(ACTION_NEXT, R.string.corner_action_next))
+        info.addAction(action(ACTION_PREVIOUS, R.string.corner_action_previous))
+        info.addAction(action(ACTION_LEFT, R.string.corner_action_left))
+        info.addAction(action(ACTION_RIGHT, R.string.corner_action_right))
+        info.addAction(action(ACTION_UP, R.string.corner_action_up))
+        info.addAction(action(ACTION_DOWN, R.string.corner_action_down))
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (super.performAccessibilityAction(action, arguments)) return true
+        if (!isEnabled || bitmap == null) return false
+        return when (action) {
+            ACTION_NEXT -> {
+                selectCorner(CornerAdjustment.cycle(selectedCorner, points.size, forward = true))
+                true
+            }
+            ACTION_PREVIOUS -> {
+                selectCorner(CornerAdjustment.cycle(selectedCorner, points.size, forward = false))
+                true
+            }
+            ACTION_LEFT -> {
+                moveSelected(-CornerAdjustment.STEP, 0.0)
+                true
+            }
+            ACTION_RIGHT -> {
+                moveSelected(CornerAdjustment.STEP, 0.0)
+                true
+            }
+            ACTION_UP -> {
+                moveSelected(0.0, -CornerAdjustment.STEP)
+                true
+            }
+            ACTION_DOWN -> {
+                moveSelected(0.0, CornerAdjustment.STEP)
+                true
+            }
+            else -> false
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return false
+        if (!isEnabled || bitmap == null) return false
         if (destination.isEmpty) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -199,6 +308,8 @@ class CornerEditorView(context: Context) : View(context) {
                 // teleport a corner across the image.
                 if (distance > GRAB_RADIUS_DP * resources.displayMetrics.density) return false
                 activeCorner = nearest
+                selectedCorner = nearest
+                activePointerId = event.getPointerId(0)
                 // Drag preserves the initial finger-to-handle offset so the
                 // corner is not buried under the fingertip.
                 grabOffsetX = handle.first - event.x
@@ -206,20 +317,33 @@ class CornerEditorView(context: Context) : View(context) {
                 parent.requestDisallowInterceptTouchEvent(true)
                 updateCorner(event.x, event.y)
                 scheduleMagnifier(event.x, event.y)
+                updateStateDescription()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> return true
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId) finishDrag()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                updateCorner(event.x, event.y)
-                scheduleMagnifier(event.x, event.y)
+                if (activePointerId == MotionEvent.INVALID_POINTER_ID) return true
+                val index = event.findPointerIndex(activePointerId)
+                if (index < 0) return true
+                val x = event.getX(index)
+                val y = event.getY(index)
+                updateCorner(x, y)
+                scheduleMagnifier(x, y)
                 return true
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                updateCorner(event.x, event.y)
-                activeCorner = -1
-                magnifier?.dismiss()
-                invalidate()
-                parent.requestDisallowInterceptTouchEvent(false)
+            MotionEvent.ACTION_UP -> {
+                val index = event.findPointerIndex(activePointerId)
+                if (index >= 0) updateCorner(event.getX(index), event.getY(index))
+                finishDrag()
                 performClick()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                finishDrag()
                 return true
             }
         }
@@ -229,6 +353,58 @@ class CornerEditorView(context: Context) : View(context) {
     override fun performClick(): Boolean {
         super.performClick()
         return true
+    }
+
+    private fun action(id: Int, label: Int) =
+        AccessibilityNodeInfo.AccessibilityAction(id, context.getString(label))
+
+    private fun selectCorner(index: Int) {
+        selectedCorner = index.coerceIn(points.indices)
+        invalidate()
+        announceCorner()
+    }
+
+    private fun moveSelected(dx: Double, dy: Double): Boolean {
+        if (selectedCorner !in points.indices) return false
+        val current = points[selectedCorner]
+        val (nextX, nextY) = CornerAdjustment.nudge(current.x, current.y, dx, dy)
+        if (current.x == nextX && current.y == nextY) {
+            announceCorner()
+            return false
+        }
+        points[selectedCorner] = Point(nextX, nextY)
+        onCornersChanged?.invoke()
+        invalidate()
+        announceCorner()
+        return true
+    }
+
+    private fun announceCorner() {
+        updateStateDescription()
+        announceForAccessibility(cornerStateText())
+    }
+
+    private fun updateStateDescription() {
+        stateDescription = cornerStateText()
+    }
+
+    private fun cornerStateText(): String {
+        val index = selectedCorner.coerceIn(points.indices)
+        val point = points[index]
+        return context.getString(
+            R.string.corner_position,
+            index + 1,
+            CornerAdjustment.percent(point.x),
+            CornerAdjustment.percent(point.y),
+        )
+    }
+
+    private fun finishDrag() {
+        activeCorner = -1
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        magnifier?.dismiss()
+        invalidate()
+        parent?.requestDisallowInterceptTouchEvent(false)
     }
 
     private fun scheduleMagnifier(x: Float, y: Float) {
@@ -277,6 +453,7 @@ class CornerEditorView(context: Context) : View(context) {
         if (previous.x == updated.x && previous.y == updated.y) return
         points[activeCorner] = updated
         onCornersChanged?.invoke()
+        updateStateDescription()
         invalidate()
     }
 

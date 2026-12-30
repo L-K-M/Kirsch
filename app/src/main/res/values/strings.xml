@@ -104,6 +104,13 @@
     <string name="review_corners_section">Corners</string>
     <string name="corner_editor_help">Drag each handle to a corner of the print. A magnifier shows the exact position.</string>
     <string name="corner_editor_description">Manual print corner editor with four draggable handles</string>
+    <string name="corner_position">Corner %1$d: %2$d%% across, %3$d%% down</string>
+    <string name="corner_action_next">Next corner</string>
+    <string name="corner_action_previous">Previous corner</string>
+    <string name="corner_action_left">Move corner left</string>
+    <string name="corner_action_right">Move corner right</string>
+    <string name="corner_action_up">Move corner up</string>
+    <string name="corner_action_down">Move corner down</string>
     <string name="apply_manual_corners">Apply corners</string>
     <string name="applying_manual_corners">Applying corner correction…</string>
     <string name="unapplied_corners">Apply the corners to update the photo.</string>
