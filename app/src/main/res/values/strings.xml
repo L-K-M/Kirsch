@@ -169,6 +169,12 @@
     <string name="coplanar_target">Measured with a coplanar target</string>
     <string name="target_id_optional">Target ID</string>
     <string name="record_scale">Record</string>
+    <string name="update_scale">Update</string>
+    <string name="remove_scale">Remove</string>
+    <string name="remove_scale_title">Remove print size?</string>
+    <string name="remove_scale_message">The photo stays as it is. Only the recorded physical size and sampling frequency will be removed.</string>
+    <string name="scale_removed">Print size removed</string>
+    <string name="review_scale_summary">Print %1$s × %2$s mm · %3$s PPI</string>
     <string name="scale_recorded">Recorded %1$.1f × %2$.1f pixels per inch</string>
     <string name="invalid_dimensions">Enter a number greater than zero</string>
     <string name="cancel_corners">Cancel</string>
