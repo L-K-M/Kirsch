@@ -48,10 +48,18 @@ def _exposure_product(meta):
 
 
 def audit(cap_dir):
+    """Checks per-frame metadata for consistency and prints a JSON report.
+
+    A HAL need not report every field on every frame, so a value that is
+    missing is never compared with one that is reported. Returns 1 when
+    there is a finding.
+    """
     manifest, frames = load_package(cap_dir)
     metas = [f["meta"] for f in frames]
     findings = []
     notes = []
+    if not metas:
+        findings.append("capture has no frames to audit")
 
     products = [p for p in (_exposure_product(m) for m in metas) if p is not None]
     if len(products) < len(metas):
@@ -76,10 +84,10 @@ def audit(cap_dir):
                 "radiometric normalization required before fusion"
             )
 
-    gain_sets = {tuple(m.get("color_correction_gains", [])) for m in metas}
+    gain_sets = {tuple(m.get("color_correction_gains") or ()) for m in metas}
     if len(gain_sets) > 1:
         findings.append(f"color-correction gains changed mid-burst: {sorted(gain_sets)}")
-    gains = metas[0].get("color_correction_gains")
+    gains = metas[0].get("color_correction_gains") if metas else None
     if gains and len(gains) == 4:
         r, g_even, g_odd, b = gains
         gains_in_range = all(0.5 <= v <= 8 for v in gains)
@@ -105,9 +113,13 @@ def audit(cap_dir):
                     "auto/locked AWB; do not trust result-reported gains on this device"
                 )
 
-    focus = {m.get("lens_focus_distance_diopters") for m in metas}
-    if len(focus) > 1:
-        findings.append(f"focus distance changed mid-burst: {sorted(focus)}")
+    reported = [m.get("lens_focus_distance_diopters") for m in metas]
+    distances = sorted({distance for distance in reported if distance is not None}, key=str)
+    missing = reported.count(None)
+    if len(distances) > 1:
+        findings.append(f"focus distance changed mid-burst: {distances}")
+    elif distances and missing:
+        findings.append(f"focus distance is missing on {missing}/{len(metas)} frames")
     fired = [m for m in metas if m.get("flash_state") == 3]
     if fired and len(fired) != len(metas):
         findings.append(f"flash fired in {len(fired)}/{len(metas)} frames: mixed illumination stack")
