@@ -43,6 +43,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         const val PREFS_NAME = "kirsch-settings"
         const val PREF_PROFILE = "capture_profile"
         const val PREF_PRINT_ID = "print_id"
+        const val PREF_CAMERA_PERMISSION_REQUESTED = "camera_permission_requested"
 
         fun preferences(context: Context): SharedPreferences =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -75,7 +76,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private lateinit var permissionView: View
     private lateinit var allowButton: TextView
     private var cameraReady = false
-    private var permissionRequested = false
     private var library: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -177,6 +177,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         ) {
             startCameraIfReady()
         } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
+            setCameraPermissionRequested(true)
             showPermission()
         }
     }
@@ -351,8 +352,19 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
     }
 
+    private fun cameraPermissionRequested(): Boolean =
+        preferences(this).getBoolean(PREF_CAMERA_PERMISSION_REQUESTED, false)
+
+    private fun setCameraPermissionRequested(requested: Boolean) {
+        val preferences = preferences(this)
+        if (preferences.getBoolean(PREF_CAMERA_PERMISSION_REQUESTED, false) == requested) return
+        preferences.edit().putBoolean(PREF_CAMERA_PERMISSION_REQUESTED, requested).apply()
+    }
+
     private fun requestCamera() {
-        permissionRequested = true
+        // Remember the ask so a recreation or fresh launch after denial shows
+        // the recovery panel instead of immediately prompting again.
+        setCameraPermissionRequested(true)
         requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
     }
 
@@ -365,9 +377,12 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         statusChip.show(false)
         refreshControls()
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (permissionRequested) showPermission() else requestCamera()
+            if (cameraPermissionRequested()) showPermission() else requestCamera()
             return
         }
+        // Access was granted, possibly after a denial or a trip to settings.
+        // A later revocation should be allowed to ask the system again.
+        setCameraPermissionRequested(false)
         permissionView.show(false)
         showStatus(getString(R.string.camera_starting))
         controller.start(profile)

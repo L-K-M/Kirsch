@@ -137,6 +137,62 @@ class MainActivityTest : InstrumentationTestCase() {
         MainActivity::class.java.getDeclaredMethod("startScan").apply { isAccessible = true }.invoke(activity)
     }
 
+    fun testDeniedPermissionShowsRecoveryPanelInsteadOfReprompting() {
+        val context = instrumentation.targetContext
+        val preferences = MainActivity.preferences(context)
+        val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+        try {
+            instrumentation.uiAutomation.revokeRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, true)
+                .commit()
+            onMain {
+                val start = MainActivity::class.java
+                    .getDeclaredMethod("startCameraIfReady")
+                    .apply { isAccessible = true }
+                start.invoke(activity)
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                val permission = field("permissionView").get(activity) as View
+                assertTrue("A denied camera permission should use the recovery panel", permission.isShown)
+            }
+        } finally {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, previous)
+                .commit()
+        }
+    }
+
+    fun testGrantingPermissionClearsRequestMarker() {
+        val context = instrumentation.targetContext
+        val preferences = MainActivity.preferences(context)
+        val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+        try {
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, true)
+                .commit()
+            onMain {
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_GRANTED),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                assertFalse(preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false))
+                val permission = field("permissionView").get(activity) as View
+                assertFalse(permission.isShown)
+            }
+        } finally {
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, previous)
+                .commit()
+        }
+    }
+
     fun testFailureBeforeTheFirstShotNeverClaimsAPhotoWasKept() {
         val capture = File(directory, "capture.json")
         capture.writeText(JSONObject().put("status", "failed").put("persisted_frame_count", 0).toString())
