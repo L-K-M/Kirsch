@@ -33,16 +33,16 @@ internal class ScanShareExporter(context: Context) {
         require(source.isFile) { "The scan image is missing from storage" }
         val takenMs = ScanExportMetadata.takenMs(record)
         val directory = File(context.cacheDir, ShareStore.DIRECTORY)
-        check(directory.mkdirs() || directory.isDirectory) { "Share cache is unavailable" }
-        ShareStore.prune(directory)
-        val staged = ShareStore.newStagedFile(directory, ScanExportMetadata.fileName(takenMs))
-        try {
-            source.copyTo(staged, overwrite = false)
-            ScanExportMetadata.stampJpeg(context, staged, record, relativePath, takenMs)
+        val pending = ShareStore.prepare(directory, ScanExportMetadata.fileName(takenMs))
+        return try {
+            source.copyTo(pending.file, overwrite = true)
+            ScanExportMetadata.stampJpeg(context, pending.file, record, relativePath, takenMs)
+            val staged = ShareStore.commit(pending)
+            Staged(ShareFileProvider.uri(context, staged), staged)
         } catch (error: Throwable) {
-            staged.delete()
-            throw error
+            ShareStore.discard(pending)
+            if (error is IllegalArgumentException) throw error
+            throw IllegalStateException("The scan could not be prepared for sharing", error)
         }
-        return Staged(ShareFileProvider.uri(context, staged), staged)
     }
 }

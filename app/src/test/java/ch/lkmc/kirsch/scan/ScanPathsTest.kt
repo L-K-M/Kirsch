@@ -12,7 +12,7 @@ class ScanPathsTest {
         val root = Files.createTempDirectory("scan-paths-test").toFile()
         try {
             val asset = File(root, "derivatives/active.jpg").apply {
-                check(parentFile.mkdirs())
+                check(parentFile?.mkdirs() == true)
                 writeBytes(byteArrayOf(1))
             }
             assertEquals(asset.canonicalFile, ScanPaths.resolve(root, "derivatives/active.jpg"))

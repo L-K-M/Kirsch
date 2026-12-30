@@ -120,6 +120,7 @@
     <string name="share_scan_title">Share scan</string>
     <string name="preparing_share">Preparing to share…</string>
     <string name="share_failed">Couldn’t share the scan. %1$s</string>
+    <string name="share_failed_generic">Couldn’t share the scan. Try again.</string>
     <string name="review_save_caption">Saving locks the photo shown here. Your originals stay on this device.</string>
     <string name="saving_scan">Saving to your photo library…</string>
     <string name="scan_accepted">Saved to Pictures/Kirsch. This version is locked.</string>

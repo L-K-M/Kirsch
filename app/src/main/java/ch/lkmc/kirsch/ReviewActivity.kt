@@ -60,7 +60,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var retry: Button
     private lateinit var shareButton: ImageButton
     private var sharing = false
+    private var shareToken = 0
     private var correcting = false
+
+    /** Staging hook so tests can observe a delayed share without a real share target. */
+    internal var shareStager: (File, String) -> ScanShareExporter.Staged = { manifest, path ->
+        ScanShareExporter(applicationContext).stage(manifest, path)
+    }
     private var loaded = false
     private var failed = false
     private val editingControls = mutableListOf<View>()
@@ -546,7 +552,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     }
 
     private fun runTask(message: String, draftPolicy: DraftPolicy = DraftPolicy.PRESERVE, operation: () -> File) {
-        if (operationInProgress || !editable || failed) return
+        if (operationInProgress || sharing || !editable || failed) return
         val draft = cornerEditor.normalizedPoints()
         status.text = message
         setBusy(true)
@@ -562,7 +568,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             ?: if (Rotation.entries.any { it.recipe == recipe }) getString(R.string.rotated_copy) else recipe
 
     private fun saveScan() {
-        if (operationInProgress || !editable || failed || correcting || hasUnappliedCorners()) return
+        if (operationInProgress || sharing || !editable || failed || correcting || hasUnappliedCorners()) return
         // Pin the immutable JPEG that was decoded for this preview. A later
         // manifest read could pick up another review window's edit.
         val path = displayedPath
@@ -581,29 +587,43 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         if (sharing || operationInProgress || failed || !loaded || correcting) return
         val path = displayedPath
         val scanManifest = manifestFile
+        val generation = ++shareToken
+        val loadAtStart = loadGeneration
         sharing = true
-        setBusy(false)
+        setBusy(operationInProgress)
         status.text = getString(R.string.preparing_share)
         Thread({
-            val result = runCatching { ScanShareExporter(applicationContext).stage(scanManifest, path) }
+            val result = runCatching { shareStager(scanManifest, path) }
             runOnUiThread {
-                sharing = false
                 if (isFinishing || isDestroyed) {
                     result.getOrNull()?.file?.delete()
                     return@runOnUiThread
                 }
-                setBusy(false)
+                if (generation != shareToken || loadAtStart != loadGeneration) {
+                    result.getOrNull()?.file?.delete()
+                    sharing = false
+                    setBusy(operationInProgress)
+                    return@runOnUiThread
+                }
+                sharing = false
+                setBusy(operationInProgress)
                 result.fold(
                     onSuccess = { staged ->
                         status.text = readyStatus
                         launchShare(staged.uri)
                     },
                     onFailure = { error ->
-                        status.text = getString(R.string.share_failed, error.message ?: error.javaClass.simpleName)
+                        status.text = shareFailureMessage(error)
                     },
                 )
             }
         }, "kirsch-share-export").start()
+    }
+
+    private fun shareFailureMessage(error: Throwable): String {
+        val message = error.message?.trim().orEmpty()
+        val safe = message.isNotEmpty() && !message.contains('/') && !message.contains('\\')
+        return if (safe) getString(R.string.share_failed, message) else getString(R.string.share_failed_generic)
     }
 
     private fun launchShare(uri: Uri) {
@@ -617,7 +637,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startActivity(chooser) }.onFailure { error ->
-            status.text = getString(R.string.share_failed, error.message ?: error.javaClass.simpleName)
+            status.text = shareFailureMessage(error)
         }
     }
 
@@ -695,12 +715,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
 
     private fun setBusy(busy: Boolean) {
         operationInProgress = busy
+        val working = busy || sharing
         val ready = loaded && !failed
         val canEdit = ready && editable
         val draft = hasUnappliedCorners()
         val editing = canEdit && correcting
-        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
-        retry.isEnabled = failed && !busy
+        progress.visibility = if (working) View.VISIBLE else View.INVISIBLE
+        retry.isEnabled = failed && !working
         retry.show(failed)
         scanPreview.show(ready && !editing)
         previewDetails.show(ready && !editing)
@@ -718,22 +739,22 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }
         revertButton.show(canEdit && restoredActive)
         shareButton.show(ready && !editing)
-        shareButton.isEnabled = !busy && !sharing && ready && !editing
+        shareButton.isEnabled = !working && ready && !editing
         shareButton.alpha = if (shareButton.isEnabled) 1f else 0.4f
         saveButton.show(canEdit && !editing)
         editingControls.forEach {
-            it.isEnabled = !busy && canEdit
-            it.alpha = if (busy) 0.55f else 1f
+            it.isEnabled = !working && canEdit
+            it.alpha = if (working) 0.55f else 1f
         }
         status.setTextColor(getColor(when {
             failed -> R.color.problem
             ready && !editable -> R.color.success
             else -> R.color.muted
         }))
-        cornerEditor.isEnabled = !busy && canEdit
-        revertButton.isEnabled = !busy && canEdit && restoredActive
-        saveButton.isEnabled = !busy && canEdit && !draft && !editing
-        rotateButtons.forEach { it.isEnabled = !busy && canEdit && !draft }
+        cornerEditor.isEnabled = !working && canEdit
+        revertButton.isEnabled = !working && canEdit && restoredActive
+        saveButton.isEnabled = !working && canEdit && !draft && !editing
+        rotateButtons.forEach { it.isEnabled = !working && canEdit && !draft }
     }
 
     private fun hasUnappliedCorners(): Boolean {
