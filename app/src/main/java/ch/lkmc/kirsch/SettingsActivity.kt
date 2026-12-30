@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.text.format.Formatter
 import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.CapturePackageZipper
@@ -12,6 +13,7 @@ import ch.lkmc.kirsch.derivative.FeatureAvailability
 import ch.lkmc.kirsch.derivative.FeatureCatalog
 import ch.lkmc.kirsch.scan.ScanManifestStore
 import ch.lkmc.kirsch.scan.ScanProcessor
+import ch.lkmc.kirsch.scan.ScanStorage
 import java.io.File
 import org.json.JSONObject
 
@@ -228,6 +230,20 @@ class SettingsActivity : Activity() {
             show(false)
         }
         content.append(statusView)
+        val storageSummary = label(Type.NOTE, getString(R.string.settings_storage_measuring))
+        content.append(storageSummary, 8)
+        val appContext = applicationContext
+        Thread({
+            val usage = ScanStorage.usage(appContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                storageSummary.text = getString(
+                    R.string.settings_storage_summary,
+                    Formatter.formatShortFileSize(this, usage.captureBytes),
+                    Formatter.formatShortFileSize(this, usage.scanBytes),
+                )
+            }
+        }, "kirsch-storage-usage").start()
         content.append(option(getString(R.string.feature_status), getString(R.string.settings_capabilities_caption), R.drawable.ic_enhance) {
             showFeatureStatus()
         }, 6)

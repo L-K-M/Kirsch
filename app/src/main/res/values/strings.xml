@@ -55,6 +55,8 @@
     <string name="settings_print_id_caption">Use an ID to match test captures to a physical print.</string>
     <string name="settings_data_section">Data and tools</string>
     <string name="settings_export_caption">Save scans and sources in a ZIP file.</string>
+    <string name="settings_storage_measuring">Checking storage use…</string>
+    <string name="settings_storage_summary">Captured shots use %1$s. Scans and edits use %2$s.</string>
     <string name="settings_capabilities_caption">Check which tools are available on this device.</string>
     <string name="settings_about_section">About</string>
     <string name="open_source_licenses">Open-source licenses</string>
