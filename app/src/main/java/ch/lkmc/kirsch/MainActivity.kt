@@ -222,13 +222,6 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onSweepProgress(keptFrames: Int, guidance: SweepPolicy.Guidance) {
         runOnUiThread {
             if (isFinishing || isDestroyed || !capturing || !finishButton.isEnabled) return@runOnUiThread
-            if (keptFrames != shotsTaken) {
-                shotsTaken = keptFrames
-                shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                overlay.showSweeping(keptFrames)
-                finishButton.setText(R.string.finish_scan)
-            }
-            finishButton.show(guidance != SweepPolicy.Guidance.DONE)
             val prompt = when (guidance) {
                 SweepPolicy.Guidance.HOLD -> if (keptFrames == 0) R.string.sweep_hold_still else R.string.sweep_hold
                 SweepPolicy.Guidance.RIGHT -> R.string.sweep_right
@@ -239,6 +232,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 SweepPolicy.Guidance.DONE -> R.string.saving_shots
             }
             val message = getString(prompt)
+            if (keptFrames != shotsTaken) {
+                shotsTaken = keptFrames
+                shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                overlay.showSweeping(keptFrames, guidance, message)
+                overlay.announceForAccessibility(
+                    getString(R.string.sweep_views_progress, keptFrames, SweepPolicy.SHOT_COUNT),
+                )
+                finishButton.setText(R.string.finish_scan)
+            } else if (keptFrames > 0) {
+                overlay.showSweeping(keptFrames, guidance, message)
+            }
+            finishButton.show(guidance != SweepPolicy.Guidance.DONE)
             if (statusChip.text != message || !statusChip.isShown) showStatus(message)
         }
     }

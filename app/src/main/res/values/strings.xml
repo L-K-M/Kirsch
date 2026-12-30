@@ -17,6 +17,8 @@
     <string name="sweep_up">Move the phone up</string>
     <string name="sweep_tracking_lost">Keep the whole print in view and hold still</string>
     <string name="shot_count">%1$d / %2$d</string>
+    <string name="sweep_views_progress">%1$d of %2$d views</string>
+    <string name="sweep_progress_description">%1$d of %2$d views. %3$s</string>
     <string name="finish_scan">Finish early</string>
     <string name="saving_shots">Saving shots…</string>
     <string name="shutter_description">Scan the photo</string>
