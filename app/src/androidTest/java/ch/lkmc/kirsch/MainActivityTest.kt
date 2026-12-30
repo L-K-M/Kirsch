@@ -13,6 +13,7 @@ import android.view.TextureView
 import android.view.View
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.Camera2BurstController
+import ch.lkmc.kirsch.capture.SweepPolicy
 import ch.lkmc.kirsch.capture.SweepPolicy.Guidance
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
@@ -111,6 +112,21 @@ class MainActivityTest : InstrumentationTestCase() {
         onMain {
             val status = field("statusChip").get(activity) as TextView
             assertEquals(activity.getString(R.string.no_shots), status.text.toString())
+        }
+    }
+
+    fun testSweepOverlayDescribesCountAndDirectionChanges() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(1, Guidance.RIGHT)
+            val overlay = field("overlay").get(activity) as SweepOverlayView
+            val right = overlay.contentDescription.toString()
+            assertTrue(right.contains(activity.getString(R.string.sweep_right)))
+            assertTrue(right.contains(activity.getString(R.string.shot_count, 1, SweepPolicy.SHOT_COUNT)))
+            activity.onSweepProgress(1, Guidance.LEFT)
+            val left = overlay.contentDescription.toString()
+            assertTrue(left.contains(activity.getString(R.string.sweep_left)))
+            assertTrue(left != right)
         }
     }
 

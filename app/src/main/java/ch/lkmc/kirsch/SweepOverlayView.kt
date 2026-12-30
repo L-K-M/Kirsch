@@ -33,6 +33,14 @@ class SweepOverlayView(context: Context) : View(context) {
         strokeWidth = 6f * density
         strokeCap = Paint.Cap.ROUND
     }
+    private val targetPaint = Paint(arcPaint).apply { alpha = 0x80 }
+    private val targetMarkerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.paper)
+        alpha = 0xB3
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+        strokeCap = Paint.Cap.ROUND
+    }
     private val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = context.getColor(R.color.paper)
         textSize = 26f * density
@@ -45,28 +53,45 @@ class SweepOverlayView(context: Context) : View(context) {
         color = 0x70000000
     }
     private val arcBounds = RectF()
+    private val markerBounds = RectF()
 
     // Ring segment centers in canvas degrees: right, down, left, up. Each
     // segment spans 90 degrees less the gap between segments.
     private val segmentCenters = floatArrayOf(0f, 90f, 180f, 270f)
     private val segmentGapDegrees = 8f
+    private val targetMarkerSpanDegrees = 26f
 
     private var mode = Mode.HIDDEN
     private var shots = 0
+    private var guidance = SweepPolicy.Guidance.HOLD
 
     fun showFraming() {
         mode = Mode.FRAMING
+        contentDescription = null
         invalidate()
     }
 
-    fun showSweeping(keptFrames: Int) {
+    fun showSweeping(
+        keptFrames: Int,
+        guidance: SweepPolicy.Guidance = SweepPolicy.Guidance.HOLD,
+        prompt: String? = null,
+    ) {
+        val description = prompt?.let {
+            resources.getString(R.string.sweep_progress_description, keptFrames, SweepPolicy.SHOT_COUNT, it)
+        }
+        if (mode == Mode.SWEEPING && shots == keptFrames && this.guidance == guidance &&
+            contentDescription == description
+        ) return
         shots = keptFrames
+        this.guidance = guidance
         mode = Mode.SWEEPING
+        contentDescription = description
         invalidate()
     }
 
     fun hide() {
         mode = Mode.HIDDEN
+        contentDescription = null
         invalidate()
     }
 
@@ -106,10 +131,38 @@ class SweepOverlayView(context: Context) : View(context) {
         val radius = min(width, height) * 0.19f
         arcBounds.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
         val segmentSpan = 90f - segmentGapDegrees
+        val target = when (guidance) {
+            SweepPolicy.Guidance.RIGHT -> 0
+            SweepPolicy.Guidance.DOWN -> 1
+            SweepPolicy.Guidance.LEFT -> 2
+            SweepPolicy.Guidance.UP -> 3
+            else -> null
+        }
         for (index in segmentCenters.indices) {
             val center = segmentCenters[index]
-            val paint = if (index < shots - 1) arcPaint else trackPaint
+            val paint = when {
+                index < shots - 1 -> arcPaint
+                index == target -> targetPaint
+                else -> trackPaint
+            }
             canvas.drawArc(arcBounds, center - segmentSpan / 2, segmentSpan, false, paint)
+        }
+        if (target != null) {
+            val markerRadius = radius + 14f * density
+            markerBounds.set(
+                centerX - markerRadius,
+                centerY - markerRadius,
+                centerX + markerRadius,
+                centerY + markerRadius,
+            )
+            val center = segmentCenters[target]
+            canvas.drawArc(
+                markerBounds,
+                center - targetMarkerSpanDegrees / 2,
+                targetMarkerSpanDegrees,
+                false,
+                targetMarkerPaint,
+            )
         }
         val count = resources.getString(R.string.shot_count, shots, SweepPolicy.SHOT_COUNT)
         countPaint.textSize = min(30f * density, radius * 0.55f)
