@@ -398,16 +398,23 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         shutterGate.clear()
         statusChip.show(false)
         refreshControls()
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (cameraPermissionRequested()) showPermission() else requestCamera()
-            return
+        val step = cameraPermissionStep(
+            granted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
+            requestedBefore = cameraPermissionRequested(),
+        )
+        when (step) {
+            CameraPermissionStep.REQUEST -> requestCamera()
+            CameraPermissionStep.SHOW_RECOVERY -> showPermission()
+            CameraPermissionStep.START -> {
+                // Access was granted, possibly after a denial or a trip to
+                // settings. A later revocation should be allowed to ask the
+                // system again.
+                setCameraPermissionRequested(false)
+                permissionView.show(false)
+                showStatus(getString(R.string.camera_starting))
+                controller.start(profile)
+            }
         }
-        // Access was granted, possibly after a denial or a trip to settings.
-        // A later revocation should be allowed to ask the system again.
-        setCameraPermissionRequested(false)
-        permissionView.show(false)
-        showStatus(getString(R.string.camera_starting))
-        controller.start(profile)
     }
 
     /**
