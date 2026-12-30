@@ -22,9 +22,11 @@ Implemented:
 Evidence boundary:
 
 - RAW/DNG acquisition is implemented and retained, but product RAW conversion is disabled. Phase 0 did not verify DNG decoding, demosaic, black-level correction, color transforms, or high-bit-depth output. Promoting decoded 8-bit pixels is not treated as a RAW pipeline.
-- The default product path is therefore the evidenced YUV path. Its TIFF stores 16-bit samples but records the effective 8-bit source depth.
+- The default product path is therefore the evidenced YUV path. Its TIFF stores 16-bit samples. The processing report, not the TIFF, records the effective 8-bit source depth (`source_bit_depth`, beside `tiff_container_bit_depth`).
 
 ### Amendment (2026-07-14): displacement-driven sweep
+
+*No longer the default; see the 2026-12-18 amendment below. Kept as the record of what was measured then.*
 
 The GRL-AL10 product sweep audit
 ([`benchmark/reports/2026-07-14-grl-al10-product-sweep-audit.md`](benchmark/reports/2026-07-14-grl-al10-product-sweep-audit.md))
@@ -58,6 +60,33 @@ corner-dot pattern in the Google Family B claims), and nothing in guidance
 reacts to glare. Finishing a scan now also exports the output JPEG to the
 device photo library via MediaStore, recorded in the scan manifest's
 `extensions`.
+
+### Amendment (2026-12-18): guided stops
+
+The freehand sweep above is no longer the default. The default is a guided
+scan of five steady shots: one at the center and one on each side of the
+starting position. A shot is kept after the phone has held still for at
+least 250 ms across at least three analyzed frames, while the frame keeps
+at least 40% of the sharpest frame of that hold and its estimated blur
+stays within four pixels. There is no time limit between shots. A watchdog
+fails the capture when no frame has been analyzed for ten seconds.
+Finishing early keeps the shots taken so far, and the scan records that it
+finished early. The fixed nine-frame burst remains selectable as the
+benchmark comparator.
+
+Guidance still follows measured motion only. The direction prompt comes from
+the displacement between frames, and sharpness decides whether a stop is
+kept; nothing in the prompts reacts to glare. Processing aligns the other
+views to the centered shot and falls back to it alone, so the framing the
+user chose is kept. The capture package records the sweep outcome, and the
+scan records advice when views were rejected as blurred and glare removal
+then failed.
+
+Finishing a scan no longer exports to the photo library. Only **Save to
+Photos** publishes a copy through MediaStore, and it locks the scan.
+
+This amendment describes the code. It adds no physical, image-quality or
+usability evidence; the figures above are its implementation constants.
 
 ## Phase 2
 
