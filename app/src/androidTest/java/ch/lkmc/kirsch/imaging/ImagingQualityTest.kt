@@ -387,6 +387,32 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testFusionOutputMatchesForSequentialAndParallelWorkers() {
+        // Highlight detection and row fusion are threaded independently by
+        // row bands; every worker count must produce the same bytes.
+        val print = smoothTonePrint()
+        val views = listOf(256.0 to 256.0, 400.0 to 256.0, 256.0 to 420.0).mapIndexed { index, (x, y) ->
+            withGlare(print, Point(x, y), noiseSeed = 11 * index + 5)
+        }
+        val masks = views.map { Mat(it.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val sequential = ConservativeFusion.fuseWithWorkers(views, masks, referenceIndex = 0, contributingFrameCount = views.size, workers = 1)
+        val parallel = ConservativeFusion.fuseWithWorkers(views, masks, referenceIndex = 0, contributingFrameCount = views.size, workers = 4)
+        try {
+            assertEquals("Parallel workers changed fused pixels", 0.0, Core.norm(sequential.image, parallel.image, Core.NORM_INF), 0.0)
+            assertEquals("Parallel workers changed confidence", 0.0, Core.norm(sequential.confidence, parallel.confidence, Core.NORM_INF), 0.0)
+            assertEquals("Parallel workers changed failure map", 0.0, Core.norm(sequential.failure, parallel.failure, Core.NORM_INF), 0.0)
+        } finally {
+            print.release()
+            views.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            listOf(sequential, parallel).forEach { result ->
+                result.image.release()
+                result.confidence.release()
+                result.failure.release()
+            }
+        }
+    }
+
     fun testFusionDoesNotAddNoiseToFlatPrint() {
         val print = smoothTonePrint()
         val shifts = listOf(0.0 to 0.0, 0.9 to -0.45, -0.63 to 0.9, 0.27 to 0.72, -0.9 to -0.36)

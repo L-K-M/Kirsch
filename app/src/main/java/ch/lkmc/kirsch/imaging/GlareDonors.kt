@@ -76,12 +76,23 @@ internal class GlareDonors(images: List<Mat>, masks: List<Mat>, referenceIndex: 
         }
     }
 
+    /** Reusable float buffer for one [excludedRow] call. */
+    fun newRowScratch(): FloatArray = FloatArray(columns)
+
     /**
      * Writes row [y] of [frame]'s exclusion mask into [destination]: -1
      * (255) where the view may not donate, else 0; all zero for the
      * reference. Safe to call from several threads.
      */
-    fun excludedRow(frame: Int, y: Int, destination: ByteArray) {
+    fun excludedRow(frame: Int, y: Int, destination: ByteArray) =
+        excludedRow(frame, y, destination, newRowScratch())
+
+    /**
+     * Same as [excludedRow] but reuses [row] instead of allocating a float
+     * row per call. Each thread needs its own scratch array.
+     */
+    fun excludedRow(frame: Int, y: Int, destination: ByteArray, row: FloatArray) {
+        check(row.size >= columns) { "Row scratch is smaller than the donor grid" }
         val grid = evidence[frame]
         if (grid == null) {
             destination.fill(0)
@@ -91,10 +102,10 @@ internal class GlareDonors(images: List<Mat>, masks: List<Mat>, referenceIndex: 
         val top = v.toInt()
         val bottom = min(rows - 1, top + 1)
         val rowWeight = (v - top).toFloat()
-        val row = FloatArray(columns) { column ->
+        for (column in 0 until columns) {
             val upper = grid[top * columns + column].toInt() and 0xff
             val lower = grid[bottom * columns + column].toInt() and 0xff
-            upper + (lower - upper) * rowWeight
+            row[column] = upper + (lower - upper) * rowWeight
         }
         val threshold = (255 * MAX_OPPOSITE_FRACTION).toFloat()
         for (x in 0 until width) {
