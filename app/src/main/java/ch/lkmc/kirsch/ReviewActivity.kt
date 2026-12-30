@@ -20,6 +20,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
+import ch.lkmc.kirsch.archival.ScaleFormat
+import ch.lkmc.kirsch.archival.ScaleMeasurement
 import ch.lkmc.kirsch.derivative.DerivativeStore
 import ch.lkmc.kirsch.derivative.DerivativeStore.Rotation
 import ch.lkmc.kirsch.derivative.RestorationRecipe
@@ -37,6 +39,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var cornerEditor: CornerEditorView
     private lateinit var scanPreview: ScanPreviewView
     private lateinit var previewDetails: TextView
+    private lateinit var scaleSummary: TextView
     private lateinit var qualityAdvisory: TextView
     private lateinit var status: TextView
     private lateinit var activeOutput: TextView
@@ -137,6 +140,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val restoredLabel: String?,
         val outputLabel: String,
         val advisory: String,
+        val scaleLabel: String?,
         val rotation: Int,
     )
 
@@ -173,6 +177,8 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         scanPreview.setImage(scan.previewBitmap)
                         displayedPath = scan.outputPath
                         previewDetails.text = getString(R.string.review_preview_dimensions, scan.pixelWidth, scan.pixelHeight)
+                        scaleSummary.text = scan.scaleLabel.orEmpty()
+                        scaleSummary.show(scan.scaleLabel != null)
                         qualityAdvisory.text = scan.advisory
                         appliedPoints = scan.points
                         cornerEditor.setNormalizedPoints(pointsOverride ?: scan.points)
@@ -194,6 +200,8 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     },
                     onFailure = {
                         failed = true
+                        scaleSummary.text = ""
+                        scaleSummary.show(false)
                         setBusy(false)
                         val failure = getString(R.string.review_load_failed, it.message ?: it.javaClass.simpleName)
                         status.text = if (statusOverride == null) failure else "$statusOverride\n$failure"
@@ -278,6 +286,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         }))
                     }
                 }.joinToString("\n\n"),
+                archivalScaleLabel(manifest),
                 manifest.optInt("output_rotation_quarter_turns"),
             )
         } catch (error: Throwable) {
@@ -285,6 +294,23 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             previewBitmap?.recycle()
             throw error
         }
+    }
+
+    private fun archivalScaleLabel(manifest: JSONObject): String? {
+        val scale = manifest.optJSONObject("archival_scale") ?: return null
+        if (ScaleAuthority.fromManifestValue(scale.optString("authority")) == null) return null
+        val width = scale.optDouble("physical_width_mm", Double.NaN)
+        val height = scale.optDouble("physical_height_mm", Double.NaN)
+        val ppiX = scale.optDouble("sampling_frequency_ppi_x", Double.NaN)
+        val ppiY = scale.optDouble("sampling_frequency_ppi_y", Double.NaN)
+        if (!width.isFinite() || width <= 0 || !height.isFinite() || height <= 0) return null
+        if (!ppiX.isFinite() || ppiX <= 0 || !ppiY.isFinite() || ppiY <= 0) return null
+        return getString(
+            R.string.review_scale_summary,
+            ScaleFormat.millimetres(width),
+            ScaleFormat.millimetres(height),
+            ScaleFormat.ppi(ppiX, ppiY),
+        )
     }
 
     /** The recipe label of the active output, or null when it is unrestored. */
@@ -343,6 +369,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             }
         }
         content.append(metadata, 10)
+        scaleSummary = label(Type.NOTE).apply {
+            setCompoundDrawablesRelative(symbol(R.drawable.ic_ruler, R.color.muted, 18), null, null, null)
+            compoundDrawablePadding = dp(8)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            show(false)
+        }
+        content.append(scaleSummary, 8)
         content.append(retry, 16)
         qualityAdvisory = label(Type.NOTE, color = R.color.accent).apply {
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -564,6 +597,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     }
 
     private fun showArchivalScaleDialog() {
+        createArchivalScaleDialog()
+    }
+
+    internal fun createArchivalScaleDialog(): AlertDialog {
+        val existing = runCatching {
+            ScanManifestStore.read(manifestFile).optJSONObject("archival_scale")
+        }.getOrNull()
         val form = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
         form.append(label(Type.NOTE, getString(R.string.review_scale_caption)))
         fun dimension(title: Int) = field().apply {
@@ -584,6 +624,16 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             show(false)
         }
         form.append(targetRow)
+        if (existing != null) {
+            val existingWidth = existing.optDouble("physical_width_mm", Double.NaN)
+            if (existingWidth.isFinite() && existingWidth > 0) width.setText(ScaleFormat.millimetres(existingWidth))
+            val existingHeight = existing.optDouble("physical_height_mm", Double.NaN)
+            if (existingHeight.isFinite() && existingHeight > 0) height.setText(ScaleFormat.millimetres(existingHeight))
+            val coplanar = existing.optString("authority") == ScaleAuthority.COPLANAR_TARGET.manifestValue
+            authority.isChecked = coplanar
+            targetRow.show(coplanar)
+            target.setText(existing.optString("target_id"))
+        }
         authority.setOnCheckedChangeListener { _, checked -> targetRow.show(checked) }
         val failure = label(Type.NOTE, color = R.color.problem).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -593,9 +643,16 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.archival_scale)
             .setView(ScrollView(this).apply { addView(form) })
-            .setPositiveButton(R.string.record_scale, null)
+            .setPositiveButton(if (existing != null) R.string.update_scale else R.string.record_scale, null)
+            .setNeutralButton(R.string.remove_scale, null)
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).show(existing != null)
+        if (existing != null) {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                confirmRemoveScale(dialog, failure)
+            }
+        }
         fun EditText.millimetres(): Double? {
             val value = text.toString().trim().replace(',', '.').toDoubleOrNull()
             if (value != null && value.isFinite() && value > 0) return value
@@ -614,17 +671,53 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             }
             val source = if (id == null) ScaleAuthority.CONFIRMED_DIMENSIONS else ScaleAuthority.COPLANAR_TARGET
             runCatching { ArchivalMetadataStore.record(manifestFile, w, h, source, id) }.fold(
-                onSuccess = {
+                onSuccess = { measurement ->
                     dialog.dismiss()
-                    status.text = getString(R.string.scale_recorded, it.ppiX, it.ppiY)
+                    status.text = getString(R.string.scale_recorded, measurement.ppiX, measurement.ppiY)
+                    updateScaleSummary(measurement)
                     scroll.scrollTo(0, 0)
                 },
-                onFailure = {
+                onFailure = { error ->
                     failure.show(true)
-                    failure.text = getString(R.string.processing_failed, it.message ?: getString(R.string.invalid_dimensions))
+                    failure.text = getString(R.string.processing_failed, error.message ?: getString(R.string.invalid_dimensions))
                 },
             )
         }
+        return dialog
+    }
+
+    private fun updateScaleSummary(measurement: ScaleMeasurement?) {
+        scaleSummary.text = measurement?.let {
+            getString(
+                R.string.review_scale_summary,
+                ScaleFormat.millimetres(it.physicalWidthMm),
+                ScaleFormat.millimetres(it.physicalHeightMm),
+                ScaleFormat.ppi(it.ppiX, it.ppiY),
+            )
+        }.orEmpty()
+        scaleSummary.show(measurement != null)
+    }
+
+    private fun confirmRemoveScale(formDialog: AlertDialog, failure: TextView) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.remove_scale_title)
+            .setMessage(R.string.remove_scale_message)
+            .setPositiveButton(R.string.remove_scale) { _, _ ->
+                runCatching { ArchivalMetadataStore.clear(manifestFile) }.fold(
+                    onSuccess = {
+                        formDialog.dismiss()
+                        updateScaleSummary(null)
+                        status.text = getString(R.string.scale_removed)
+                        scroll.scrollTo(0, 0)
+                    },
+                    onFailure = { error ->
+                        failure.show(true)
+                        failure.text = getString(R.string.processing_failed, error.message ?: getString(R.string.invalid_dimensions))
+                    },
+                )
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun sampleSize(file: File, maximumDimension: Int): Int {
