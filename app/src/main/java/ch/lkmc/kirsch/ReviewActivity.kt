@@ -2,10 +2,12 @@ package ch.lkmc.kirsch
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -14,6 +16,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -26,6 +29,7 @@ import ch.lkmc.kirsch.derivative.RestorationRecipe
 import ch.lkmc.kirsch.scan.CaptureAdvice
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
 import ch.lkmc.kirsch.scan.ScanManifestStore
+import ch.lkmc.kirsch.scan.ScanShareExporter
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -57,6 +61,8 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var saveNote: TextView
     private lateinit var progress: ProgressBar
     private lateinit var retry: Button
+    private lateinit var shareButton: ImageButton
+    private var sharing = false
     private var correcting = false
     private var loaded = false
     private var failed = false
@@ -500,7 +506,15 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
         val root = column()
         heading = label(Type.TITLE, getString(R.string.review_title))
-        root.append(readingWidth(topBar(R.string.review_title, heading) { leaveEditor() }))
+        shareButton = ImageButton(this).apply {
+            setImageDrawable(symbol(R.drawable.ic_share))
+            background = pressable(android.R.color.transparent, 24)
+            contentDescription = getString(R.string.share_scan)
+            setOnClickListener { shareScan() }
+        }
+        val bar = topBar(R.string.review_title, heading) { leaveEditor() }
+        bar.addView(shareButton, dp(48), dp(48))
+        root.append(readingWidth(bar))
         root.addView(progress, ViewGroup.LayoutParams.MATCH_PARENT, dp(4))
         root.fill(scroll)
         root.append(readingWidth(footer))
@@ -614,6 +628,50 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         ) { exporter.save(scanManifest, path) }
     }
 
+    private fun shareScan() {
+        if (sharing || operationInProgress || failed || !loaded || correcting) return
+        val path = displayedPath
+        val scanManifest = manifestFile
+        sharing = true
+        setBusy(false)
+        status.text = getString(R.string.preparing_share)
+        Thread({
+            val result = runCatching { ScanShareExporter(applicationContext).stage(scanManifest, path) }
+            runOnUiThread {
+                sharing = false
+                if (isFinishing || isDestroyed) {
+                    result.getOrNull()?.file?.delete()
+                    return@runOnUiThread
+                }
+                setBusy(false)
+                result.fold(
+                    onSuccess = { staged ->
+                        status.text = readyStatus
+                        launchShare(staged.uri)
+                    },
+                    onFailure = { error ->
+                        status.text = getString(R.string.share_failed, error.message ?: error.javaClass.simpleName)
+                    },
+                )
+            }
+        }, "kirsch-share-export").start()
+    }
+
+    private fun launchShare(uri: Uri) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(getString(R.string.share_scan), uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, getString(R.string.share_scan_title)).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(chooser) }.onFailure { error ->
+            status.text = getString(R.string.share_failed, error.message ?: error.javaClass.simpleName)
+        }
+    }
+
     private fun showArchivalScaleDialog() {
         val form = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
         form.append(label(Type.NOTE, getString(R.string.review_scale_caption)))
@@ -710,6 +768,9 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             if (heading.text != title) heading.text = title
         }
         revertButton.show(canEdit && restoredActive)
+        shareButton.show(ready && !editing)
+        shareButton.isEnabled = !busy && !sharing && ready && !editing
+        shareButton.alpha = if (shareButton.isEnabled) 1f else 0.4f
         saveButton.show(canEdit && !editing)
         editingControls.forEach {
             it.isEnabled = !busy && canEdit

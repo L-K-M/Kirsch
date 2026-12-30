@@ -65,7 +65,9 @@ Restorations never overwrite the acquisition-derived master: each is written as 
 
 Recorded physical scale survives edits that change pixel dimensions: the print's confirmed size does not change when the active output does, so sampling frequency is re-derived from the new dimensions rather than dropped.
 
-**Save to Photos** saves the displayed JPEG to `Pictures/Kirsch` via MediaStore with a dated display name and EXIF capture metadata. Saving locks the scan and records the exported file and source path in the scan manifest's `extensions`. The full-fidelity TIFF and all sources stay in app storage.
+**Save to Photos** saves the displayed JPEG to `Pictures/Kirsch` via MediaStore with a dated display name and EXIF capture metadata, including the recorded print resolution when an archival scale exists. Saving locks the scan and records the exported file and source path in the scan manifest's `extensions`. The full-fidelity TIFF and all sources stay in app storage.
+
+**Share scan** stages a temporary copy of the displayed JPEG in app cache with the same EXIF metadata and opens the system share sheet through a non-exported, read-only content provider. Sharing works before or after saving, leaves the scan state and derivative untouched, and keeps a bounded number of recent share copies.
 
 Sampling frequency is labeled PPI only after confirmed dimensions or a traceable coplanar target are recorded. This does not claim delivered SFR resolution.
 

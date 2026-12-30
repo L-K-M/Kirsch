@@ -31,5 +31,10 @@
         <activity
             android:name=".LicensesActivity"
             android:exported="false" />
+        <provider
+            android:name=".sharing.ShareFileProvider"
+            android:authorities="${applicationId}.shares"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
