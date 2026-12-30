@@ -123,6 +123,72 @@ class ScanPipelineTest : InstrumentationTestCase() {
 
     fun testCapturedOrientationSurvivesManualReviewRotationAndAcceptance() = assertSingleFramePipeline(1)
 
+    fun testRecordingFailureNeverDowngradesCompletedScans() {
+        val context = instrumentation.targetContext
+        val processor = ScanProcessor(context)
+        for (state in listOf("review", "accepted")) {
+            val captureId = "completed-failure-${UUID.randomUUID()}"
+            val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+            val product = File(processor.scanRoot(), captureId)
+            try {
+                check(product.mkdirs())
+                val manifest = File(product, "scan.json")
+                manifest.writeText(JSONObject()
+                    .put("schema_version", "1.0.0")
+                    .put("scan_id", captureId)
+                    .put("state", state)
+                    .put("created_utc", "2026-01-02T03:04:05Z")
+                    .put("acquisition_manifest", "capture-package:$captureId")
+                    .put("processing_attempt", 2)
+                    .put("preview_path", "derivatives/acquisition-master.jpg")
+                    .put("derivatives", JSONArray())
+                    .toString())
+                processor.markFailed(File(capture, "capture.json"), IllegalStateException("late failure"))
+                val after = ScanManifestStore.read(manifest)
+                assertEquals(state, after.getString("state"))
+                assertEquals("2026-01-02T03:04:05Z", after.getString("created_utc"))
+                assertEquals("derivatives/acquisition-master.jpg", after.getString("preview_path"))
+                assertEquals(2, after.getInt("processing_attempt"))
+                assertFalse(after.has("error"))
+            } finally {
+                capture.deleteRecursively()
+                product.deleteRecursively()
+            }
+        }
+    }
+
+    fun testRecordingFailurePreservesExistingManifestMetadata() {
+        val context = instrumentation.targetContext
+        val processor = ScanProcessor(context)
+        val captureId = "failed-metadata-${UUID.randomUUID()}"
+        val capture = File(context.cacheDir, captureId).apply { mkdirs() }
+        val product = File(processor.scanRoot(), captureId)
+        try {
+            check(product.mkdirs())
+            val manifest = File(product, "scan.json")
+            manifest.writeText(JSONObject()
+                .put("schema_version", "1.0.0")
+                .put("scan_id", captureId)
+                .put("state", "processing")
+                .put("created_utc", "2026-01-02T03:04:05Z")
+                .put("acquisition_manifest", "capture-package:original")
+                .put("acquisition_sha256", "a".repeat(64))
+                .put("processing_attempt", 3)
+                .toString())
+            processor.markFailed(File(capture, "capture.json"), IllegalArgumentException("second failure"))
+            val after = ScanManifestStore.read(manifest)
+            assertEquals("failed", after.getString("state"))
+            assertEquals("second failure", after.getString("error"))
+            assertEquals("2026-01-02T03:04:05Z", after.getString("created_utc"))
+            assertEquals("capture-package:original", after.getString("acquisition_manifest"))
+            assertEquals("a".repeat(64), after.getString("acquisition_sha256"))
+            assertEquals(3, after.getInt("processing_attempt"))
+        } finally {
+            capture.deleteRecursively()
+            product.deleteRecursively()
+        }
+    }
+
     fun testMalformedCaptureOrientationFailsBeforeProcessing() {
         val context = instrumentation.targetContext
         val processor = ScanProcessor(context)
