@@ -39,14 +39,16 @@ class ArchivalScaleReviewTest : InstrumentationTestCase() {
         val manifest = createScan()
         ArchivalMetadataStore.record(manifest, 254.0, 169.33333333333334, ScaleAuthority.CONFIRMED_DIMENSIONS, null)
         openScan(manifest)
+        // The 64 × 48 fixture spans 10 × 6⅔ inches. The two axes have different PPI.
         val expected = instrumentation.targetContext.getString(
-            R.string.review_scale_summary, "254", "169.33", "60.0",
+            R.string.review_scale_summary, "254", "169.33", "6.4 × 7.2",
         )
+        lateinit var texts: List<String>
         instrumentation.runOnMainSync {
-            val texts = descendants(requireNotNull(activity).window.decorView)
+            texts = descendants(requireNotNull(activity).window.decorView)
                 .filterIsInstance<TextView>().map { it.text.toString() }
-            assertTrue("Recorded scale should be visible: $texts", expected in texts)
         }
+        assertTrue("Recorded scale should be visible: $texts", expected in texts)
     }
 
     fun testReviewHidesMalformedOrMissingScaleWithoutFailingToLoad() {
