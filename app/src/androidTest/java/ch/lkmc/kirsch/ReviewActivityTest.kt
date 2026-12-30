@@ -320,11 +320,13 @@ class ReviewActivityTest : InstrumentationTestCase() {
             current.window.setLayout((320 * density).toInt(), (640 * density).toInt())
         }
         instrumentation.waitForIdleSync()
+        var scrollY = 0
         instrumentation.runOnMainSync {
             val scroll = requireNotNull(findView(requireNotNull(activity).window.decorView, ScrollView::class.java))
             scroll.scrollTo(0, 100000)
-            assertTrue("Content should be taller than the phone viewport", scroll.scrollY > 0)
+            scrollY = scroll.scrollY
         }
+        assertTrue("Content should be taller than the phone viewport", scrollY > 0)
         val started = CountDownLatch(1)
         val allowCompletion = CountDownLatch(1)
         val completed = CountDownLatch(1)
@@ -332,14 +334,16 @@ class ReviewActivityTest : InstrumentationTestCase() {
             startDelayedOperation(started, allowCompletion, completed) { manifestFile() }
             assertTrue("The operation should start", started.await(5, TimeUnit.SECONDS))
             instrumentation.waitForIdleSync()
+            var status: TextView? = null
             instrumentation.runOnMainSync {
                 val root = requireNotNull(activity).window.decorView
                 val scroll = requireNotNull(findView(root, ScrollView::class.java))
-                assertEquals(0, scroll.scrollY)
-                val status = descendants(root).filterIsInstance<TextView>()
-                    .single { it.text.toString() == "Running delayed review operation" }
-                assertVisibleView(status, "The running operation message should stay visible")
+                scrollY = scroll.scrollY
+                status = descendants(root).filterIsInstance<TextView>()
+                    .singleOrNull { it.text.toString() == "Running delayed review operation" }
             }
+            assertEquals(0, scrollY)
+            assertVisibleView(requireNotNull(status), "The running operation message should stay visible")
         } finally {
             allowCompletion.countDown()
             assertTrue("The delayed operation should finish", completed.await(10, TimeUnit.SECONDS))
