@@ -37,6 +37,7 @@
     <string name="camera_allow">Allow access</string>
     <string name="camera_settings">Open app settings</string>
     <string name="camera_starting">Opening camera…</string>
+    <string name="camera_retry">Try camera again</string>
     <string name="first_scan">Frame a printed photo and tap the shutter. Your scans will appear here.</string>
     <string name="new_scan">Scan a photo</string>
     <string name="scan_state_saved">Saved to Photos</string>
