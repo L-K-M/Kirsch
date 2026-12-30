@@ -204,6 +204,85 @@ class MainActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testBackgroundScanEventsDoNotReplaceCaptureGuidance() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(1, Guidance.RIGHT)
+            activity.onScanQueued("older-capture")
+            activity.onScanFailed("older-capture", IllegalStateException("insufficient-registration"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.sweep_right), status.text.toString())
+            assertEquals(View.VISIBLE, status.visibility)
+        }
+    }
+
+    fun testFailedScanReportsFailureAndClearsPendingReview() {
+        onMain {
+            field("pendingReviewScanId").set(activity, "failed-capture")
+            activity.onScanFailed("failed-capture", IllegalStateException("verification failed"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.scan_failed, "verification failed"), status.text.toString())
+            assertNull(field("pendingReviewScanId").get(activity))
+        }
+    }
+
+    fun testFailedCaptureClearsItsPendingReview() {
+        val capture = File(directory, "capture.json")
+        capture.writeText(
+            JSONObject().put("capture_id", "capture-bad").put("status", "failed")
+                .put("persisted_frame_count", 0).toString(),
+        )
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-bad")
+            activity.onCaptureFinished(capture.absolutePath)
+            assertNull(field("pendingReviewScanId").get(activity))
+        }
+    }
+
+    fun testOverlappingCancelledCapturesAreBothIgnored() {
+        val first = File(File(directory, "capture-first").apply { mkdirs() }, "capture.json")
+        val second = File(File(directory, "capture-second").apply { mkdirs() }, "capture.json")
+        listOf("capture-first" to first, "capture-second" to second).forEach { (id, file) ->
+            file.writeText(
+                JSONObject().put("capture_id", id).put("status", "failed")
+                    .put("persisted_frame_count", 2).toString(),
+            )
+        }
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-first")
+            (field("finishButton").get(activity) as TextView).performClick()
+        }
+        awaitCameraIdle()
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-second")
+            (field("finishButton").get(activity) as TextView).performClick()
+        }
+        awaitCameraIdle()
+        onMain { activity.onStatus("later marker") }
+        instrumentation.waitForIdleSync()
+        onMain {
+            activity.onCaptureFinished(first.absolutePath)
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(
+                "An earlier cancelled capture must not overwrite later status",
+                "later marker",
+                status.text.toString(),
+            )
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            activity.onCaptureFinished(second.absolutePath)
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals("Cancelled captures stay silent", "later marker", status.text.toString())
+        }
+    }
+
     fun testMotionPromptWaitsForTheFirstKeptFrame() {
         onMain {
             activity.onBusyChanged(true)

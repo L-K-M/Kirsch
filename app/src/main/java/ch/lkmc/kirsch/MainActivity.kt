@@ -34,6 +34,7 @@ import ch.lkmc.kirsch.capture.SweepPolicy
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.Listener {
@@ -71,7 +72,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private var pendingReviewScanId: String? = null
     private lateinit var finishButton: TextView
     private var shotsTaken = 0
-    @Volatile private var cancelledCaptureId: String? = null
+    private val cancelledCaptureIds = ConcurrentHashMap.newKeySet<String>()
     private lateinit var hint: TextView
     private lateinit var permissionView: View
     private lateinit var allowButton: TextView
@@ -113,7 +114,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (shotsTaken == 0) {
                 // No usable view yet, e.g. when tracking never locks. Reopening
                 // the camera stops both an outstanding focus lock and a sweep.
-                cancelledCaptureId = pendingReviewScanId
+                pendingReviewScanId?.let(cancelledCaptureIds::add)
                 pendingReviewScanId = null
                 capturing = false
                 startCameraIfReady()
@@ -271,7 +272,9 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onCaptureFinished(manifestPath: String) {
         val manifest = File(manifestPath)
         val record = runCatching { JSONObject(manifest.readText()) }.getOrNull()
-        if (record != null && record.optString("capture_id") == cancelledCaptureId) return
+        val captureId = record?.optString("capture_id")?.takeIf(String::isNotBlank)
+            ?: manifest.parentFile?.name
+        if (captureId != null && cancelledCaptureIds.remove(captureId)) return
         val status = record?.optString("status")
         val mode = record?.optString("mode")
         if (status == "accepted" && mode == "yuv-420-888") {
@@ -279,22 +282,31 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 ScanQueue.enqueue(this, manifest, this)
             }
-        } else if (status == "accepted") {
-            showStatus(getString(R.string.raw_acquisition_saved))
+            return
+        }
+        val message = if (status == "accepted") {
+            getString(R.string.raw_acquisition_saved)
         } else {
-            val message = when (record?.optInt("persisted_frame_count", -1)) {
+            getString(when (record?.optInt("persisted_frame_count", -1)) {
                 null, -1 -> R.string.capture_not_processed
                 0 -> R.string.no_shots
                 else -> R.string.partial_capture
-            }
-            showStatus(getString(message))
+            })
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId != null && captureId == pendingReviewScanId) pendingReviewScanId = null
+            showStatus(message)
         }
     }
 
     // ScanQueue.Listener
 
     override fun onScanQueued(captureId: String) {
-        showStatus(getString(R.string.scan_queued))
+        runOnUiThread {
+            if (isFinishing || isDestroyed || capturing) return@runOnUiThread
+            showStatus(getString(R.string.scan_queued))
+        }
     }
 
     override fun onScanReady(result: ScanProcessor.Result) {
@@ -311,7 +323,12 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     override fun onScanFailed(captureId: String, error: Throwable) {
-        showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId == pendingReviewScanId) pendingReviewScanId = null
+            if (capturing) return@runOnUiThread
+            showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
+        }
     }
 
     private fun showStatus(message: String) {
