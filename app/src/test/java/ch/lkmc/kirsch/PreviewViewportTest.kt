@@ -1,6 +1,8 @@
 package ch.lkmc.kirsch
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewViewportTest {
@@ -58,5 +60,49 @@ class PreviewViewportTest {
         assertEquals(1f, viewport.zoom, 0.01f)
         assertEquals(0f, viewport.bounds.left, 0.01f)
         assertEquals(125f, viewport.bounds.top, 0.01f)
+    }
+
+    @Test
+    fun resizeKeepsTheInspectedPointAndZoom() {
+        val viewport = PreviewViewport()
+        viewport.configure(1000f, 500f, 500f, 500f)
+        viewport.zoomBy(4f, 400f, 250f)
+        viewport.panBy(35f, -20f)
+        val before = viewport.bounds
+        val centreX = (250f - before.left) / before.width
+        val centreY = (250f - before.top) / before.height
+
+        viewport.resize(360f, 420f)
+
+        assertEquals(4f, viewport.zoom, 0.01f)
+        val after = viewport.bounds
+        assertEquals(centreX, (180f - after.left) / after.width, 0.001f)
+        assertEquals(centreY, (210f - after.top) / after.height, 0.001f)
+    }
+
+    @Test
+    fun panAvailabilityFollowsZoomAndEdges() {
+        val viewport = PreviewViewport()
+        viewport.configure(1000f, 500f, 500f, 500f)
+        assertTrue(viewport.canZoomIn)
+        assertFalse(viewport.canZoomOut)
+        assertFalse(viewport.canPanLeft)
+        assertFalse(viewport.canPanRight)
+        assertFalse(viewport.canPanUp)
+        assertFalse(viewport.canPanDown)
+
+        viewport.zoomBy(2f, 250f, 250f)
+        assertTrue(viewport.canPanLeft)
+        assertTrue(viewport.canPanRight)
+        assertFalse(viewport.canPanUp)
+        assertFalse(viewport.canPanDown)
+
+        viewport.panBy(10000f, 0f)
+        assertFalse(viewport.canPanLeft)
+        assertTrue(viewport.canPanRight)
+
+        viewport.zoomBy(1000f, 250f, 250f)
+        assertFalse(viewport.canZoomIn)
+        assertTrue(viewport.canZoomOut)
     }
 }

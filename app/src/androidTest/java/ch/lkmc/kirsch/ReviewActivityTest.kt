@@ -392,6 +392,45 @@ class ReviewActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testPreviewZoomActionsUpdateHelpAndKeepZoomAcrossResize() {
+        openScan(createScan("review"))
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val root = requireNotNull(activity).window.decorView
+            val preview = requireNotNull(findView(root, ScanPreviewView::class.java))
+            val info = requireNotNull(preview.createAccessibilityNodeInfo())
+            val labels = info.actionList.mapNotNull { it.label?.toString() }
+            assertTrue(labels.contains(context.getString(R.string.preview_action_zoom_in)))
+
+            assertTrue(preview.performAccessibilityAction(R.id.accessibility_zoom_in, null))
+            val zoomedState = context.getString(R.string.scan_preview_zoom_state, 2.0f)
+            val zoomedHelp = context.getString(R.string.review_preview_help_zoomed, 2.0f)
+            assertEquals(zoomedState, preview.stateDescription)
+            assertTrue(descendants(root).filterIsInstance<TextView>().any { it.text.toString() == zoomedHelp })
+
+            assertTrue(preview.width > 40 && preview.height > 40)
+            val newWidth = preview.width - 20
+            val newHeight = preview.height - 10
+            preview.measure(
+                View.MeasureSpec.makeMeasureSpec(newWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(newHeight, View.MeasureSpec.EXACTLY),
+            )
+            preview.layout(preview.left, preview.top, preview.left + newWidth, preview.top + newHeight)
+            assertEquals(zoomedState, preview.stateDescription)
+
+            val zoomedInfo = requireNotNull(preview.createAccessibilityNodeInfo())
+            val zoomedLabels = zoomedInfo.actionList.mapNotNull { it.label?.toString() }
+            assertTrue(zoomedLabels.contains(context.getString(R.string.preview_action_reset_zoom)))
+
+            assertTrue(preview.performAccessibilityAction(R.id.accessibility_reset_zoom, null))
+            assertEquals(context.getString(R.string.scan_preview_state_fit), preview.stateDescription)
+            assertTrue(descendants(root).filterIsInstance<TextView>().any {
+                it.text.toString() == context.getString(R.string.review_preview_help)
+            })
+            assertFalse(preview.performAccessibilityAction(R.id.accessibility_zoom_out, null))
+        }
+    }
+
     fun testSavePublishesOnlyTheDisplayedPhotoAndDisablesConcurrentEdits() {
         val manifest = createScan("review")
         openScan(manifest)
