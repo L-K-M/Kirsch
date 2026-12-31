@@ -115,6 +115,8 @@ scripts/install-debug.sh <serial>     # pick one of several (see `adb devices`)
 
 The APK bundles OpenCV and the Kotlin standard library. Their license notices, and those of the libraries OpenCV links statically and of the NDK's `libc++_shared.so`, are generated at build time and appear under Settings > Open-source licenses: the AboutLibraries Gradle plugin collects the resolved dependencies, and `app/config/` holds the native components no Maven POM describes. CI fails when the debug APK lacks any of them (`scripts/android_notices.py`, `scripts/check-opencv-notices.py`), so an OpenCV upgrade needs refreshed `app/config/` entries. `benchmark/ARTIFACTS.csv` records tooling provenance; it is not the APK's license inventory.
 
+Before upgrading the OpenCV AAR, run `./gradlew connectedDebugAndroidTest` on ARM64 as well as the x86_64 emulator used in CI. Check that the instrumentation suite finishes on each device. In [#93](https://github.com/L-K-M/Kirsch/pull/93), OpenCV 5.0.0.1 passed the x86_64 suite on API 35 but crashed with `SIGILL` while loading `libopencv_java5.so` on an API 34 ARM64 emulator. OpenCV 4.10.0 passed on the same ARM64 emulator.
+
 Exported scan graphs can be checked without OpenCV:
 
 ```bash
