@@ -354,7 +354,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
 
     private fun archivalScaleLabel(manifest: JSONObject): String? {
         val scale = manifest.optJSONObject("archival_scale") ?: return null
-        if (ScaleAuthority.fromManifestValue(scale.optString("authority")) == null) return null
+        if (ArchivalMetadataStore.recordedAuthority(scale) == null) return null
         val width = scale.optDouble("physical_width_mm", Double.NaN)
         val height = scale.optDouble("physical_height_mm", Double.NaN)
         val ppiX = scale.optDouble("sampling_frequency_ppi_x", Double.NaN)
@@ -763,9 +763,9 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         form.append(targetRow)
         if (existing != null) {
             val existingWidth = existing.optDouble("physical_width_mm", Double.NaN)
-            if (existingWidth.isFinite() && existingWidth > 0) width.setText(ScaleFormat.millimetres(existingWidth))
+            if (existingWidth.isFinite() && existingWidth > 0) width.setText(ScaleFormat.editableMillimetres(existingWidth))
             val existingHeight = existing.optDouble("physical_height_mm", Double.NaN)
-            if (existingHeight.isFinite() && existingHeight > 0) height.setText(ScaleFormat.millimetres(existingHeight))
+            if (existingHeight.isFinite() && existingHeight > 0) height.setText(ScaleFormat.editableMillimetres(existingHeight))
             val coplanar = existing.optString("authority") == ScaleAuthority.COPLANAR_TARGET.manifestValue
             authority.isChecked = coplanar
             targetRow.show(coplanar)

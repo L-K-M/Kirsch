@@ -71,6 +71,8 @@ object Yuv420Packer {
     }
 
     fun requireEvenI420Crop(left: Int, top: Int, width: Int, height: Int) {
+        require(left >= 0 && top >= 0)
+        require(width > 0 && height > 0 && width.toLong() * height <= Int.MAX_VALUE * 2L / 3)
         require(left % 2 == 0 && top % 2 == 0 && width % 2 == 0 && height % 2 == 0) {
             "canonical I420 requires an even crop origin and dimensions"
         }
@@ -98,6 +100,7 @@ object Yuv420Packer {
         startX: Int = 0,
         startY: Int = 0,
     ): ByteArray {
+        require(width > 0 && height > 0 && width.toLong() * height <= Int.MAX_VALUE)
         val output = ByteArray(width * height)
         copyPlaneInto(source, rowStride, pixelStride, width, height, startX, startY, output, 0)
         return output
@@ -121,32 +124,27 @@ object Yuv420Packer {
         require(rowStride > 0 && pixelStride > 0)
         require(width > 0 && height > 0)
         require(startX >= 0 && startY >= 0)
-        require(destinationOffset >= 0 && destinationOffset <= destination.size - width * height) {
+        require(destinationOffset >= 0 && destinationOffset.toLong() + width.toLong() * height <= destination.size) {
             "destination buffer is too small for plane dimensions"
         }
         val buffer = source.duplicate()
         val base = buffer.position()
-        val limit = buffer.limit()
+        // Both strides are positive. Check the furthest sample before narrowing
+        // indices to Int, without adding two potentially large products.
+        val lastRow = (startY.toLong() + height - 1) * rowStride
+        val lastColumn = (startX.toLong() + width - 1) * pixelStride
+        require(lastRow < buffer.remaining().toLong() - lastColumn) {
+            "plane buffer is too small for declared strides and crop"
+        }
         val contiguous = pixelStride == 1
         var outputIndex = destinationOffset
         for (row in 0 until height) {
             val rowStart = base + (startY + row) * rowStride + startX * pixelStride
             if (contiguous) {
-                // The last sample of the row must be readable, same bound the
-                // per-sample path enforces.
-                require(rowStart >= 0 && rowStart + width - 1 < limit) {
-                    "plane buffer is too small for declared strides and crop"
-                }
                 buffer.position(rowStart)
                 buffer.get(destination, outputIndex, width)
                 outputIndex += width
             } else {
-                // Indices along a row only increase, so checking the last one
-                // covers the whole row here too.
-                val lastIndex = rowStart + (width - 1) * pixelStride
-                require(rowStart >= 0 && lastIndex < limit) {
-                    "plane buffer is too small for declared strides and crop"
-                }
                 for (column in 0 until width) {
                     destination[outputIndex++] = buffer.get(rowStart + column * pixelStride)
                 }

@@ -7,6 +7,14 @@ import java.time.Instant
 import org.json.JSONObject
 
 object ArchivalMetadataStore {
+    internal fun recordedAuthority(scale: JSONObject): ScaleAuthority? {
+        val authority = ScaleAuthority.fromManifestValue(scale.optString("authority"))
+        if (authority == ScaleAuthority.COPLANAR_TARGET && (scale.opt("target_id") as? String).isNullOrBlank()) {
+            return null
+        }
+        return authority
+    }
+
     fun record(
         scanManifest: File,
         physicalWidthMm: Double,

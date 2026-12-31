@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import ch.lkmc.kirsch.archival.ExportResolution
-import ch.lkmc.kirsch.archival.ScaleAuthority
+import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -74,7 +74,7 @@ internal object ScanExportMetadata {
             }
         }
         return ExportResolution.derive(
-            authority = ScaleAuthority.fromManifestValue(scale.optString("authority")),
+            authority = ArchivalMetadataStore.recordedAuthority(scale),
             physicalWidthMm = scale.optDouble("physical_width_mm", Double.NaN),
             physicalHeightMm = scale.optDouble("physical_height_mm", Double.NaN),
             sourcePixelWidth = bounds.outWidth,

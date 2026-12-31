@@ -1,7 +1,7 @@
 package ch.lkmc.kirsch.derivative
 
 import android.graphics.BitmapFactory
-import ch.lkmc.kirsch.archival.ScaleAuthority
+import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleMeasurement
 import ch.lkmc.kirsch.geometry.PrintGeometry
 import ch.lkmc.kirsch.geometry.CameraIntrinsics
@@ -173,7 +173,7 @@ object DerivativeStore {
      */
     private fun rescaleArchivalScale(manifest: JSONObject, preview: File) {
         val scale = manifest.optJSONObject("archival_scale") ?: return
-        val authority = ScaleAuthority.fromManifestValue(scale.optString("authority"))
+        val authority = ArchivalMetadataStore.recordedAuthority(scale)
         val widthMm = scale.optDouble("physical_width_mm", Double.NaN)
         val heightMm = scale.optDouble("physical_height_mm", Double.NaN)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

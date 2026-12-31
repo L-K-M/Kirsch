@@ -159,6 +159,23 @@ class ScanPipelineTest : InstrumentationTestCase() {
         }
     }
 
+    fun testRecordingFailurePreservesUnreadableManifest() {
+        val processor = ScanProcessor(instrumentation.targetContext)
+        val captureId = "damaged-manifest-${UUID.randomUUID()}"
+        val product = File(processor.scanRoot(), captureId)
+        try {
+            check(product.mkdirs())
+            val manifest = File(product, "scan.json")
+            val partial = "{\"state\":\"accepted\","
+            manifest.writeText(partial)
+            val capture = File(product, "capture.json")
+            runCatching { processor.markFailed(capture, IllegalStateException("late failure")) }
+            assertEquals(partial, manifest.readText())
+        } finally {
+            product.deleteRecursively()
+        }
+    }
+
     fun testRecordingFailurePreservesExistingManifestMetadata() {
         val context = instrumentation.targetContext
         val processor = ScanProcessor(context)

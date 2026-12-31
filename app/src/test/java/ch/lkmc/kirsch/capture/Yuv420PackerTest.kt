@@ -159,6 +159,24 @@ class Yuv420PackerTest {
     }
 
     @Test
+    fun validatesDimensionsAndPlaneOffsetsBeforeCopying() {
+        val source = ByteBuffer.wrap(byteArrayOf(7, 0, 0, 8))
+        assertArrayEquals(byteArrayOf(7, 8), Yuv420Packer.copyPlane(source, 8, 3, 2, 1))
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlane(source, 8, 3, -2, 1)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlane(source, 8, 3, 1, 1, startY = 1 shl 29)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlaneInto(source, 8, 3, 65536, 65536, 0, 0, ByteArray(4), 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.requireEvenI420Crop(0, 0, 0, 2)
+        }
+    }
+
+    @Test
     fun rejectsOddI420CropGeometry() {
         assertThrows(IllegalArgumentException::class.java) {
             Yuv420Packer.requireEvenI420Crop(left = 1, top = 0, width = 4, height = 4)

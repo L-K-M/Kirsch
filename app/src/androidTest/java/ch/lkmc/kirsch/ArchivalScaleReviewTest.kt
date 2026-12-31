@@ -76,7 +76,7 @@ class ArchivalScaleReviewTest : InstrumentationTestCase() {
 
     fun testScaleDialogPrefillsAnExistingRecordAndOffersUpdateAndRemove() {
         val manifest = createScan()
-        ArchivalMetadataStore.record(manifest, 101.6, 152.4, ScaleAuthority.COPLANAR_TARGET, "target-7")
+        ArchivalMetadataStore.record(manifest, 101.625, 152.4, ScaleAuthority.COPLANAR_TARGET, "target-7")
         openScan(manifest)
         lateinit var dialogTexts: List<EditText>
         lateinit var authority: CheckBox
@@ -96,7 +96,7 @@ class ArchivalScaleReviewTest : InstrumentationTestCase() {
                 dialog.dismiss()
             }
         }
-        assertEquals("101.6", dialogTexts[0].text.toString())
+        assertEquals("101.625", dialogTexts[0].text.toString())
         assertEquals("152.4", dialogTexts[1].text.toString())
         assertTrue(authority.isChecked)
         assertEquals(instrumentation.targetContext.getString(R.string.update_scale), positiveText)

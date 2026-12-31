@@ -221,6 +221,20 @@ class MainActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testBackgroundScanEventsStaySilentWhileShutterIsPending() {
+        onMain {
+            val gate = field("shutterGate").get(activity) as ShutterGate
+            assertTrue(gate.begin())
+            val status = field("statusChip").get(activity) as TextView
+            status.text = "pending"
+            activity.onScanQueued("earlier")
+            activity.onScanFailed("earlier", IllegalStateException("old failure"))
+            assertEquals("pending", status.text.toString())
+            activity.onCameraUnavailable("Camera disconnected")
+            assertFalse(gate.pending)
+        }
+    }
+
     fun testBackgroundScanEventsDoNotReplaceCaptureGuidance() {
         onMain {
             activity.onBusyChanged(true)

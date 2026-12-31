@@ -134,6 +134,20 @@ class ScanExportTest : InstrumentationTestCase() {
         }
     }
 
+    fun testSharingOmitsResolutionWhenTheCoplanarTargetIsMissing() {
+        val scan = createScan(
+            state = "review", width = 600, height = 400,
+            scale = JSONObject()
+                .put("authority", "coplanar-target")
+                .put("physical_width_mm", 254.0)
+                .put("physical_height_mm", 169.33),
+        )
+        val staged = ScanShareExporter(instrumentation.targetContext)
+            .stage(scan.manifest, "derivatives/active.jpg")
+        stagedFiles += staged.file
+        assertNull(ExifInterface(staged.file.absolutePath).getAttribute(ExifInterface.TAG_X_RESOLUTION))
+    }
+
     fun testShareStagesAReadOnlyProviderCopyWithProvenanceAndResolution() {
         val manifest = createScan(
             state = "review",

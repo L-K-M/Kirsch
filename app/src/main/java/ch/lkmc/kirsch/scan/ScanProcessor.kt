@@ -256,7 +256,8 @@ class ScanProcessor(private val context: Context) {
         // or acceptance committed on another thread cannot be overwritten.
         ScanManifestStore.locked {
             val previous = if (existing.isFile) {
-                runCatching { JSONObject(existing.readText()) }.getOrNull()
+                // An unreadable manifest may already describe a completed scan.
+                ScanManifestStore.read(existing)
             } else {
                 null
             }
