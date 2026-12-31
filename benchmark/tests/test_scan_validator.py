@@ -302,6 +302,38 @@ class ScanPackageFieldTest(unittest.TestCase):
             with self.subTest(case=case, field=field):
                 self.assertIn(code, self.codes(case, change))
 
+    def test_parent_sha256_is_validated_even_without_a_parent_path(self) -> None:
+        # A derivative may cite its parent by hash alone; the digest must
+        # then still be a well-formed SHA-256 on its own.
+        def orphan(scan: dict) -> None:
+            scan["derivatives"][1].pop("parent_path")
+
+        for value in ("not-a-hash", "A" * 64, 12345):
+            with self.subTest(value=value):
+                def change(scan: dict, value=value) -> None:
+                    orphan(scan)
+                    _put(scan["derivatives"][1], "parent_sha256", value)
+                self.assertIn("INVALID_SHA256", self.codes("scan accepted", change))
+
+        def valid_orphan(scan: dict) -> None:
+            orphan(scan)
+            _put(scan["derivatives"][1], "parent_sha256", scan["derivatives"][0]["sha256"])
+        self.assertEqual(set(), self.codes("scan accepted", valid_orphan))
+
+    def test_error_is_a_nonblank_string_in_every_scan_state(self) -> None:
+        for case in ("scan accepted", "scan review", "scan failed"):
+            for value in (5, "", "   ", None):
+                with self.subTest(case=case, value=value):
+                    self.assertIn(
+                        "FAILURE_REASON",
+                        self.codes(case, lambda scan: _put(scan, "error", value)),
+                    )
+        # A failed scan still owes an error at all.
+        self.assertIn(
+            "FAILURE_REASON",
+            self.codes("scan failed", lambda scan: scan.pop("error")),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

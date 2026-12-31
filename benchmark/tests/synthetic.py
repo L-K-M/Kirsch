@@ -517,4 +517,3 @@ def export(root: Path) -> dict[str, tuple[Path, dict[str, Any]]]:
     for path, manifest in cases.values():
         path.write_text(json.dumps(manifest), encoding="utf-8")
     return cases
-

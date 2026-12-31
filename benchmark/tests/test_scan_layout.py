@@ -125,6 +125,17 @@ class ScanLayoutTest(unittest.TestCase):
         scan = _write_scan(files / "scans" / "product" / CAPTURE_ID, CAPTURE_ID, digest)
         self.assertEqual([], self.issues(scan))
 
+    def test_internal_product_fallback_finds_its_acquisition(self):
+        digest = _write_capture(self.root / "captures" / CAPTURE_ID, CAPTURE_ID)
+        scan = _write_scan(self.root / "product" / CAPTURE_ID, CAPTURE_ID, digest)
+        self.assertEqual([], self.issues(scan))
+
+    def test_paired_capture_cannot_traverse_a_symlink(self):
+        digest = _write_capture(self.root / "elsewhere" / CAPTURE_ID, CAPTURE_ID)
+        (self.root / "captures").symlink_to(self.root / "elsewhere", target_is_directory=True)
+        scan = _write_scan(self.root / "scans" / CAPTURE_ID, CAPTURE_ID, digest)
+        self.assertTrue(any(issue.startswith("SYMLINK_ASSET ") for issue in self.issues(scan)))
+
     def test_captures_beside_the_scans_are_accepted(self):
         # A data drop can pair scans/<id>/ with captures/<id>/ instead of acquisitions/<id>/.
         drop = self.root / "drop"
@@ -169,7 +180,7 @@ class ScanLayoutTest(unittest.TestCase):
         self.assertEqual(
             [
                 "ACQUISITION_MISSING /acquisition_manifest: place the scan under scans/<scan_id>/ "
-                "(a zip export) or scans/product/<scan_id>/ (app storage) so its paired "
+                "(a zip export) or scans/product/<scan_id>/ or product/<scan_id>/ (app storage) so its paired "
                 "capture.json can be found",
             ],
             self.issues(scan),

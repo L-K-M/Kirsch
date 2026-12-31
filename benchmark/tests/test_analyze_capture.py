@@ -140,6 +140,38 @@ class CaptureAuditTest(unittest.TestCase):
             with self.subTest(field=field, on="every frame"):
                 self.assertEqual(0, self.audit(uniform)[0])
 
+    def test_partially_missing_gains_are_a_finding_not_a_change(self) -> None:
+        # A HAL may report gains on some frames only. Identical reported
+        # values are not a mid-burst change; the gaps are the finding.
+        absent = steady_frames()
+        absent[1].pop("color_correction_gains")
+        explicit = steady_frames()
+        explicit[1] = dict(explicit[1], color_correction_gains=None)
+        for metas in (absent, explicit):
+            with self.subTest(missing="on frame 1"):
+                status, report = self.audit(metas)
+                self.assertEqual(1, status)
+                self.assertEqual(
+                    ["color-correction gains missing on 1/3 frames"], report["findings"]
+                )
+
+    def test_implausible_gains_are_checked_on_every_frame(self) -> None:
+        # The first frame may omit gains; junk gains on later frames are
+        # still applied and must still be audited.
+        junk = [2.0, 2.05, 1.0, 1.0]
+        late = steady_frames()
+        late[0].pop("color_correction_gains")
+        late[1] = dict(late[1], color_correction_gains=junk)
+        late[2] = dict(late[2], color_correction_gains=junk)
+        status, report = self.audit(late)
+        self.assertEqual(
+            ["color-correction gains missing on 1/3 frames"], report["findings"]
+        )
+        self.assertIn("implausible informational WB gains", report["notes"][0])
+
+        manual = [dict(frame, awb_mode=0) for frame in late]
+        self.finding(manual, "applied with AWB off")
+
     def test_a_capture_without_frames_is_reported(self) -> None:
         status, report = self.audit([])
         self.assertEqual(1, status)

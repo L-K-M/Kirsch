@@ -1404,7 +1404,7 @@ def _acquisition_candidates(root: Path, scan_id: str) -> list[tuple[Path, str]]:
 
     A zip export pairs scans/<id>/scan.json with acquisitions/<id>/capture.json.
     The app's own storage, copied off a device, keeps captures/<id>/capture.json
-    beside scans/product/<id>/scan.json. A data drop may keep captures/<id>/
+    beside scans/product/<id>/scan.json or product/<id>/scan.json. A data drop may keep captures/<id>/
     beside scans/<id>/. Labels name the path with <scan_id> in its place.
     """
     if not ID_PATTERN.fullmatch(scan_id):
@@ -1420,6 +1420,8 @@ def _acquisition_candidates(root: Path, scan_id: str) -> list[tuple[Path, str]]:
         ]
     if root.parent.name == "product" and root.parent.parent.name == "scans":
         return [(shared.parent / "captures" / scan_id / "capture.json", stored)]
+    if root.parent.name == "product":
+        return [(shared / "captures" / scan_id / "capture.json", stored)]
     return []
 
 
@@ -1427,7 +1429,7 @@ def _acquisition_missing(candidates: list[tuple[Path, str]]) -> str:
     if not candidates:
         return (
             "place the scan under scans/<scan_id>/ (a zip export) or "
-            "scans/product/<scan_id>/ (app storage) so its paired capture.json can be found"
+            "scans/product/<scan_id>/ or product/<scan_id>/ (app storage) so its paired capture.json can be found"
         )
     return f"paired {' or '.join(label for _, label in candidates)} is required"
 
@@ -1649,14 +1651,21 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
             validator.issue("ACCEPTED_TIMESTAMP", "/accepted_utc", "accepted scan requires timestamp")
         # The scan's own folders say where its acquisition is kept.
         candidates = _acquisition_candidates(validator.root, str(data.get("scan_id")))
-        acquisition_file = next((path for path, _ in candidates if path.is_file()), None)
-        if acquisition_file is None:
+        acquisition_file = None
+        for candidate, _ in candidates:
+            if any(part.is_symlink() for part in (candidate.parent.parent, candidate.parent, candidate)):
+                validator.issue("SYMLINK_ASSET", "/acquisition_manifest", "paired capture must not use symlinks")
+                break
+            if candidate.is_file():
+                acquisition_file = candidate
+                break
+        else:
             validator.issue(
                 "ACQUISITION_MISSING",
                 "/acquisition_manifest",
                 _acquisition_missing(candidates),
             )
-        else:
+        if acquisition_file is not None:
             acquisition = validator.inspect_file(acquisition_file, "/acquisition_manifest")
             if acquisition is None or acquisition[1] != acquisition_digest:
                 validator.issue(
@@ -1722,14 +1731,21 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
                     validator.issue("INVALID_SHA256", f"{pointer}/sha256", "must be lowercase SHA-256")
                 parent_path = derivative.get("parent_path")
                 parent_digest = derivative.get("parent_sha256")
+                if "parent_sha256" in derivative and (
+                    not isinstance(parent_digest, str)
+                    or not SHA256_PATTERN.fullmatch(parent_digest)
+                ):
+                    validator.issue("INVALID_SHA256", f"{pointer}/parent_sha256", "must be lowercase SHA-256")
                 if "parent_path" in derivative:
                     parent = validator.resolve_asset_path(parent_path, f"{pointer}/parent_path")
                     content = validator.inspect_file(parent, f"{pointer}/parent_path")
                     if content is not None and content[1] != parent_digest:
                         validator.issue("PARENT_HASH_MISMATCH", f"{pointer}/parent_sha256", "hash differs")
-    if state == "failed" and not (
-        isinstance(data.get("error"), str) and data["error"].strip()
+    if "error" in data and (
+        not isinstance(data["error"], str) or not data["error"].strip()
     ):
+        validator.issue("FAILURE_REASON", "/error", "must be a non-blank string")
+    if state == "failed" and "error" not in data:
         validator.issue("FAILURE_REASON", "/error", "failed scan requires a non-blank error")
     return sorted(validator.issues)
 
