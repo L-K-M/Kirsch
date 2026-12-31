@@ -1,9 +1,6 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-    // Base plugin id: the Android-specific one needs AGP 8.13. The generated
-    // definitions are wired into res below.
-    id("com.mikepenz.aboutlibraries.plugin")
+    id("com.mikepenz.aboutlibraries.plugin.android")
 }
 
 android {
@@ -37,18 +34,14 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
 
-    sourceSets {
-        getByName("main") {
-            res.srcDir(layout.buildDirectory.dir("generated/aboutLibraries/res"))
-        }
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -63,9 +56,6 @@ aboutLibraries {
         configPath = file("config")
         fetchRemoteLicense = false
         fetchRemoteFunding = false
-    }
-    export {
-        outputFile = layout.buildDirectory.file("generated/aboutLibraries/res/raw/aboutlibraries.json")
     }
     library {
         requireLicense = true
@@ -86,8 +76,6 @@ aboutLibraries {
         allowedLicensesMap.put("LicenseRef-Intel-ISSL", listOf("kirsch:intel-ipp-icv"))
     }
 }
-
-tasks.named("preBuild") { dependsOn("exportLibraryDefinitions") }
 
 dependencies {
     implementation("org.opencv:opencv:4.10.0")
