@@ -1,5 +1,168 @@
 # Kirsch — Analysis and Open Work
 
+## 2026-12-30 review
+
+This review started on [`beb630c`](https://github.com/L-K-M/Kirsch/commit/beb630c2e03705d5ad2927ce5f4c8dc6dd5d9547). The first 24 changes landed together in [#91](https://github.com/L-K-M/Kirsch/pull/91) on 31 December. Three further drafts are open. The table lists regression checks for the merged changes and the status of any follow-up work. Start with the [current scan guide](app/README.md) when checking the behavior of a released build.
+
+The tests use synthetic inputs. Image quality, physical camera behavior, memory use and scan times on a phone still need measurements.
+
+| Pull request | State at review | What to check |
+| --- | --- | --- |
+| [#67](https://github.com/L-K-M/Kirsch/pull/67) | Merged | Publish each scan file only after a successful write. Keep the format extension last so OpenCV can choose its encoder. Preserve other writers’ temporary files. |
+| [#68](https://github.com/L-K-M/Kirsch/pull/68) | Merged | Retry the camera after startup or preview fails. Ignore late callbacks from an earlier camera. |
+| [#69](https://github.com/L-K-M/Kirsch/pull/69) | Merged | Check and change a scan’s state under the same lock so a delayed failure cannot replace a completed scan. |
+| [#70](https://github.com/L-K-M/Kirsch/pull/70) | Merged | Show separate totals for captured shots and processed scans in Settings. Calculate them off the main thread. |
+| [#71](https://github.com/L-K-M/Kirsch/pull/71) | Merged | Keep the first shutter tap’s reservation until the camera accepts or rejects it. |
+| [#72](https://github.com/L-K-M/Kirsch/pull/72) | Merged | Pack a frame into one buffer and compute its checksum during the write. Peak memory and throughput still need device measurements. |
+| [#73](https://github.com/L-K-M/Kirsch/pull/73) | Merged | Position the magnifier inside the visible window wherever its size permits. Keep sampling the corner even when the finger is offset. |
+| [#74](https://github.com/L-K-M/Kirsch/pull/74) | Merged | Remember a camera request across recreation and relaunch so a denial leaves the recovery options visible. |
+| [#75](https://github.com/L-K-M/Kirsch/pull/75) | Merged | Keep preview zoom and the point at the centre on resize, within the image bounds. Add screen reader controls for zoom, pan and fit. |
+| [#76](https://github.com/L-K-M/Kirsch/pull/76) | Merged | Keep earlier scan messages from replacing active sweep directions. Clear failed requests for automatic review and ignore late callbacks for cancelled shots. |
+| [#77](https://github.com/L-K-M/Kirsch/pull/77) | Merged | Let keyboard and accessibility users select and move corners. Check each direction on screen for all four rotations, at the image edge and after changing focus. |
+| [#78](https://github.com/L-K-M/Kirsch/pull/78) | Merged | Show the requested sweep direction on the progress ring, including a change of direction between shots. Keep the spoken count and prompt in sync with the display. |
+| [#79](https://github.com/L-K-M/Kirsch/pull/79) | Merged | Scroll to the running operation and show a short reason when a scan cannot load. Release the previous bitmaps and keep Retry available. |
+| [#80](https://github.com/L-K-M/Kirsch/pull/80) | Merged | Share the displayed scan using a read-only JPEG copy. Include resolution when a physical scale is recorded. Verify the copy stays separate from the original and from later exports. |
+| [#81](https://github.com/L-K-M/Kirsch/pull/81) | Merged | Use only shared coverage when looking for glare donors. Treat every nonzero mask value as covered. |
+| [#82](https://github.com/L-K-M/Kirsch/pull/82) | Merged | Check dimensions and file length before allocating an I420 image. Verify the checksum as rows are read into the decoder. |
+| [#83](https://github.com/L-K-M/Kirsch/pull/83) | Merged | Show and edit the recorded physical dimensions and sampling frequency. Confirm removal and reject invalid measurements. |
+| [#84](https://github.com/L-K-M/Kirsch/pull/84) | Merged | Keep restoration labels through a rotation and store each new derivative’s media type. |
+| [#85](https://github.com/L-K-M/Kirsch/pull/85) | Merged | Calculate highlight masks in parallel row bands with a buffer for each worker. Compare the results with the single-worker version. |
+| [#86](https://github.com/L-K-M/Kirsch/pull/86) | Merged | Reject fractional sensor and crop bounds. Fall back to uncalibrated geometry for these invalid records. |
+| [#87](https://github.com/L-K-M/Kirsch/pull/87) | Merged | Check the validator against the declared schema rules using synthetic packages. Report malformed fields without interrupting the rest of the checks. |
+| [#88](https://github.com/L-K-M/Kirsch/pull/88) | Merged | Find the paired capture in both the app’s storage and an exported package. Reject invalid identifiers before using them to locate files. |
+| [#89](https://github.com/L-K-M/Kirsch/pull/89) | Merged | Keep the capture audit running when some frames lack focus distance or colour gains, or a package contains no frames. |
+| [#90](https://github.com/L-K-M/Kirsch/pull/90) | Merged | Document the five guided stops and the separate export step. Record which metadata belongs in the processing report and which belongs to each edit. |
+| [#96](https://github.com/L-K-M/Kirsch/pull/96) | Draft | Persist the scan that waits for its automatic review handoff, so a cold start or an interrupted navigation still reaches it. Clear the handoff on a terminal failure and when the scan is opened by hand. |
+| [#97](https://github.com/L-K-M/Kirsch/pull/97) | Draft | Keep an interrupted capture whose final frame count is fixed and whose frames all reached the write path, with a warning in its provenance. Incomplete captures and unfinished sweeps still fail. |
+| [#98](https://github.com/L-K-M/Kirsch/pull/98) | Draft | List processing scans and accepted captures that wait for a scan manifest as disabled rows in the library. Check the dimmed rows and their update on a device. |
+
+### Regression checks after #91
+
+Camera access and camera startup fail at different points. Keep the permission decision from #74 before starting the camera. Once permission is available, #68 handles failures during opening, configuration and preview. Keep the shutter reservation from #71 until acceptance, rejection or camera loss. Test a denial followed by a relaunch, a grant, a double tap, a disconnect and a retry. Make sure that an old callback cannot cancel a later request.
+
+#67 and #69 protect different parts of a scan. A successful rename makes one complete image visible. The manifest lock protects the state transition when work completes or fails. Test a late failure after acceptance and a failed write with a valid pre-existing scan.
+
+[Earlier draft #65](https://github.com/L-K-M/Kirsch/pull/65) was closed after it conflicted with the reviewed base in 25 files. [#95](https://github.com/L-K-M/Kirsch/pull/95) kept its reset for stale motion estimates. After a gap in tracking, a stationary camera should no longer trigger a speed warning. Keep the newer guidance decisions from #61 and #64.
+
+Also check the other changes from #95 after a camera or Android update. Compare direct and interleaved camera buffers byte for byte at the final sample, including cropped frames and truncated inputs. Enter `101,625` and `101.625` as millimetres and inspect the saved measurement. Open and close the keyboard twice and verify that padding returns to the original value.
+
+#76 and #78 add adjacent tests. Keep both. Reproduce a direction change before the next shot while another scan fails in the background. The marker, spoken prompt and visible instructions should still agree. The ring displays a compact count and its accessible description uses words.
+
+#79 and #83 both update the scan after a load. On failure, release stale images and clear the old measurements. When #84 follows a restoration through a rotation, keep the measurements and the restoration label visible together. When #80 exports a different version, derive the resolution from that version’s orientation and dimensions. Verify that the original shows no restoration label.
+
+#81 and #85 change the same glare calculation. Compare masks encoded with 1 and 255 across one and several workers. Keep holes in the reference out of the evidence and check the output, confidence and failure maps separately.
+
+### Checks with the end-to-end drafts
+
+- #96 and #98 change the same screen. A persisted handoff from #96 must survive the disabled rows of #98: opening a processing or waiting row does nothing, opening the pending scan by hand clears the handoff, and opening another scan leaves it. Test a cold start with a ready scan, completion behind another open review, and a terminal failure.
+- #96 with the shutter reservation of #71 and the cancelled requests of #76: a rejected capture must never become a persisted handoff. Test a rejection while an earlier accepted capture is still processing, then a relaunch.
+- #97 with the single-pass packing of #72: the salvage decision counts frames handed to the write path. Interrupt after the last frame was handed over and confirm that the package is accepted with a warning; interrupt one frame earlier and confirm that it fails. Repeat for a guided sweep whose final count is not fixed. The reader must close only after the writes finish.
+
+### Scans, storage and recovery
+
+- **Deliver a completion to the current screen.** In `ScanQueue`, completing work reads the listener and removes the pending entry in separate synchronized sections. A screen recreated between those calls can miss the callback. Collect the listener and remove the job in one step, then notify outside the lock. Test a rebind just before completion, during completion and after a retry. Recover from the persisted result if the new screen arrives after the entry is gone.
+- **Check the capture identifier once.** The queue keys work by directory, while `ScanProcessor` uses the recorded identifier. Handle a mismatch in older or damaged captures without continuously requeuing them or opening another scan. Test two packages with mismatched identifiers through restart and retry. Preserve both originals.
+- **Make removal explicit.** #70 measures total space. Extend it with the size of one scan, separately showing sources, working files and edited copies. Explain which files each action removes. Never remove originals automatically. Keep a record when someone removes scan products but retains the capture, so `resumePending` does not immediately recreate the deleted scan. Test cancellation, a restart and a concurrent edit or export.
+- **Reclaim abandoned work safely.** A crash between writing an edited copy and publishing the manifest can leave an unreferenced image. Repeated failed attempts can also leave old outputs. Identify files referenced by any version and exclude active operations. Test a crash just before manifest publication and verify the master, all referenced versions, failed capture evidence and active writes survive. #67 covers temporary files for processor outputs.
+- **Keep package export responsive.** Move enumeration and manifest parsing in `SettingsActivity.exportablePackages` off the UI thread. Test with a blocked worker and many synthetic packages. Keep the screen usable while counting and discard results if the screen closes.
+- **Handle low space before long sweeps.** Measure real output sizes and space available on the actual destination. Account for temporary files and concurrent jobs. Simulate an out-of-space error at each publication step. Verify the previous scan stays readable and explain how to recover without deleting the source.
+
+### Camera startup and acquisition
+
+1. **Recover when opening stalls.** #68 handles a failure callback. A camera service that never calls back still needs a timeout for opening and for session configuration. Tie each timeout to the active attempt. If configuration fails, consider one supported smaller stream combination. Exercise a late success, a timeout after the user leaves, retry while closing and a second configuration failure. Confirm the old reader and surface close once and only the current session can enable the shutter.
+2. **Measure capture under pressure.** Profile slow storage and low-memory devices. Count images received, kept, closed and dropped. Pause during a burst and simulate a rejected handler post. Compare time since the last persisted frame with the fixed burst deadline before changing it. Record the frame packing and write cost after #72 and #95 as well as peak resident memory. A smaller allocation count alone cannot establish a performance gain.
+3. **Verify device and preview choices.** Check rear cameras on phones with multiple lenses and tablets with 0° or 180° sensors. Compare a marked rectangle on screen, in the recorded crop and in the final scan at all display rotations. Check exposure and focus locks, automatic white balance, RAW fallback and 50 Hz lighting. Require physical evidence for camera selection changes.
+4. **Explain recoverable camera failures.** Keep actionable translated guidance in resources and detailed diagnostics in the log. Show why the shutter is unavailable, how to recover, and whether any earlier frames survived. Test permission refusal, interruption, rejected streams and a stalled camera. Keep technical details such as stream size, timing and dropped frames optional.
+5. **Assess shooting aids separately.** Try focus and exposure adjustment, a level and low-light guidance one at a time against the same framing task. Check accidental input, accessibility and performance. The shutter and each kept shot already give confirmation feedback. Check those cues during a real sweep. See §8.3 before adding more. Evaluate an optional recent-scan preview without competing with the shutter or sweep guidance.
+
+### Reviewing and correcting a scan
+
+- **Validate print dimensions.** #83 reopens the recorded size. Move file access off the main thread. Warn when the entered aspect ratio suggests that width and height were swapped. Try presets for common prints from 9 × 13 to 20 × 25 cm and a square format. A size inferred from the aspect ratio needs the user’s confirmation. Test rotation, cancellation and reopening.
+- **Resume where the user left off.** The review activity decodes both images again when returning to an unchanged scan. Keep the viewport and scroll position when the revision matches. Reload after an edit or export elsewhere. Check screen off and on, switching apps, concurrent edits and returning after a failed load.
+- **Inspect fine details while setting corners.** Try zoom and pan for the working image in addition to the magnifier. Keep an active drag on its original pointer. Verify corner positions after two-finger gestures, rotation and a change of window size. Keep the controls reachable at 320 dp and 1.8 times the default text size. Check keyboard focus and spoken progress on an actual device.
+- **Undo a correction.** Keep draft moves separate from published versions. Allow undoing one drag or key adjustment and returning to the saved corners. Verify undo across recreation and cancellation. For applied edits, trace the derivative history before adding a version picker or an undo action. Confirm that switching versions keeps every source and shows which restoration, if any, **Save to Photos** will export.
+
+### Capture screen and interrupted sweeps
+
+- **Bring back the framing hint.** A short message such as “Scan ready” can stay above the viewfinder until the camera restarts. Expire temporary notices and restore the hint. Keep failures visible. Test with a controllable clock, a second status just before expiry and an active sweep. In single, burst and RAW modes, retain instructions for framing the whole print alongside the capture mode.
+- **Show what survived an interruption.** Background the app after the first kept view, then restart it. Check which frames remain on disk and whether the user can find them. Offer a clear way back to the stored capture or to retry. Keep incomplete sweeps distinct from finished scans. Test interruptions before the first kept view and during the last write as well.
+- **Make export choices identifiable.** Give entries in Settings a date and status. Decide which failure records a diagnostic export should include when the capture exists but processing failed. Check the list at large text sizes and show the print identifier label before its explanatory text.
+- **Exercise the preview transform.** Check the viewfinder’s four display rotations at different aspect ratios, including a resized window. Use an asymmetric grid to catch mirroring and cropping. Test the coordinate calculation separately and compare a physical capture to the preview before changing how the camera transforms its buffers.
+
+### Frame selection and scan quality
+
+- **Explain a fallback.** A two-view capture can skip fusion without warning. Compare a single shot, an interrupted sweep with two frames and a complete sweep that fails registration. Tell the user when only one view contributed to the scan. Show which views were rejected and why. Keep processing progress and cancellation available between views.
+- **Handle a damaged or featureless frame.** Decide whether a failed integrity check on a selected view must stop the scan. Keep the evidence of failure even if a valid spare view is used. Test a blank or clipped centre frame with textured neighbours. Compare using another registration reference with the existing fallback, checking the crop and framing as well as alignment.
+- **Measure memory at the peak.** The fallback copy alone takes about 36 MB for a 12 MP BGR frame. Check which code owns it and when it can be released safely. Record native and Java peaks through loading, registration, fusion and failure recovery. Compare one and several workers on the same capture, including time, temperature and all output maps.
+- **Protect fine detail.** Use small print under moving glare and shift the donor by fractions of a pixel. Compare the tolerance used for a clean donor with the tighter tolerance applied to the reference. Look for blurred letters and doubled strokes. A coverage overlay could explain where glare had to stay.
+- **Check boundaries.** Compare detections just across a 20-pixel grid boundary and on narrow prints with rounded corners. Group near-identical regions by corner distance. Show when no region was found and the whole frame was used. Bound the allocation for an extremely skewed manual crop and verify that thin legitimate prints retain their detail.
+- **Keep the library responsive.** Compare capture dates with directory order after importing older scans. Verify that scrolling does not release thumbnails still visible in another row. Test cache eviction, orphan cleanup and a corrupt thumbnail. #79 handles failures in the review screen.
+
+### Exporting and tracing edits
+
+- **Keep measurements consistent.** #83 records the dimensions, #80 writes resolution into the exported JPEG and #84 tracks the active version. Check a restored scan through two quarter turns, Save to Photos, Share and a return to the original. Confirm which pixel axes correspond to the measured print. Decide what happens to a confirmed measurement if a derivative is missing or corrupt.
+- **Preserve the source.** Check every manifest path relative to its own scan directory, including previews, working images, scale measurements and diagnostic exports. Keep the existing path checks on exports. Test missing files, invalid components and links outside the scan. Confirm no partial result replaces an earlier export.
+- **Test the receiving app.** Share the same scan before and after an edit. Confirm the recipient sees the expected version and readable file name, with the intended date and resolution. Check cancellation, a closed review window, a full volume and an interrupted export. Verify cache contents and URI lifetime after each.
+- **Plan archival formats.** Check TIFF resolution, software and provenance tags with an independent reader. Decide whether to include a colour profile after checking its source and redistribution rights. Measure the quality and space cost of lossless restoration copies. Keep multipage PDFs and user-entered titles, captions and original photo dates distinct from capture metadata.
+- **Make edits reproducible.** Version recipe parameters and preserve the parent, dimensions and provenance of each derivative. Test edge preservation during dust removal, periodic patterns during descreening, fade correction and interpolation during enlargement. Include cancellation and cleanup of unfinished files.
+
+### Scan packages and benchmark tools
+
+- **Check a package written by the app.** In an emulator test, process a synthetic capture, record a print size, restore it and rotate it. Copy the resulting capture and scan directories to the test runner. Run both validators from #87 and #88. Test the same records in an export. Fail if a new manifest field has no schema entry, or a recorded parent no longer matches its file. Compare the app’s field names with the schema for every state. Synthetic Python records alone cannot verify what Android writes.
+- **Make large exports easier to check.** Support checking a directory of packages with each issue labelled by relative path. With one valid and one broken scan, check that both were read and the command reports failure. Exercise the capture tool’s fuse command with a tiny I420 sample and its optional dependencies.
+- **Agree on the capture protocol.** The benchmark specifies one five-frame burst. The app has a nine-frame comparator and a guided scan with five separate stops. Choose the method for future measurements and record it with the results. Preserve the historical protocol.
+- **Settle retention before changing it.** The roadmap proposes removing source frames after acceptance. The current schema and validator require `source_retained` to be true. Decide how existing scans will remain readable and verifiable before revising the contract or offering deletion.
+- **Check old identifiers before tightening validation.** Compare the free text accepted for a scale target with the benchmark’s target identifiers. Test stored scans before normalising these values. Measure release size before considering shrinking OpenCV bindings, and test native entry points in a release build.
+
+- **Decide on a queued state.** The scan manifest schema allows `processing` but not `queued`. #98 derives waiting rows from accepted capture packages instead. If the library is to show captures that wait behind the worker, decide whether a durable `queued` state belongs in the format, and keep the validator and the benchmark fixtures in step.
+
+### Android native libraries
+
+- [#93](https://github.com/L-K-M/Kirsch/pull/93) updated OpenCV to 5.1.0. In the Android library archive, both `libc++_shared.so` and `libopencv_java5.so` now have 16 KiB alignment for every loadable segment on ARM64 and x86_64. The corresponding libraries in 4.10.0 used 4 KiB alignment. The [debug APK at 412203c](https://github.com/L-K-M/Kirsch/actions/runs/52877077378) also passed `zipalign -c -P 16 4`. Its four 64-bit libraries matched the files in the archive.
+- Check the installed package on a 16 KiB ARM64 system. Run startup and imaging tests, and record the API level, page size, CPU features and library version. Retain a 4 KiB ARM64 run and an x86_64 comparison. The two architectures caught different issues during the upgrade. OpenCV 5.0.0.1 passed the x86_64 tests but crashed during ARM64 startup. The 5.1.0 upgrade passed the ARM64 emulator suite in [#93](https://github.com/L-K-M/Kirsch/pull/93).
+
+### Corrections to the earlier notes
+
+- The shutter and each kept shot already give a confirmation tick. The earlier haptics item in §8.3 is out of date.
+- The gallery exporter sets the original date, software name and image description. #80 adds resolution where scale is known. The colour profile and orientation tag in §2.7 still need checking. Source bit depth is recorded in the processing report.
+- The frame counts in §9 describe an earlier method. The unused `Camera2BurstController.start(mode)` and four unused states (`PREVIEW`, `CONVERGING`, `CAPTURING`, `PERSISTING`) still merit review. Verify that no supported capture path needs them before removal.
+
+### End-to-end journeys
+
+The last round read capture, processing, navigation, review, storage and export as one journey, on the source and its synthetic tests. It opened #96, #97 and #98. What remains is ranked here; each entry replaces an older note where the two overlap.
+
+1. **Delete and retention.** Nothing can be deleted, and a box of prints fills the storage. Decide the scope of a deletion (the scan product alone, or the product with its acquisition), protect queued, processing, open, exporting and sharing scans, keep exported gallery copies outside it, add a retention setting and test retry after a failed scan is deleted. Do not start with automatic deletion.
+2. **Live processing progress and queue refresh.** #98 lists processing scans and captures that wait for a scan manifest as disabled rows. Show the stage or the position in the queue, and refresh rows when a scan completes or fails without disturbing an open dialog. Test two accepted captures behind one active scan. Whether a durable `queued` state belongs in the format is a separate decision, noted with the scan packages.
+3. **Shoebox mode.** An explicit continuous-capture mode: thumbnails stack in a corner with a count of ready and failed scans, and review waits for the end of the batch. It must not weaken the automatic handoff of a single scan that #96 repairs.
+4. **A revision of an accepted scan.** Saving locks a scan and accepted scans are immutable, yet the error text promises a new revision. Add a revision linked to the accepted scan instead of changing it. Define the storage cost, which master is copied or referenced, how export and the gallery treat it, and whether a restoration can start from an exported derivative.
+5. **Export choices and progress.** Offer scan products without the full acquisitions, show the bytes written, allow cancellation and consider an incremental export. Test very large synthetic trees and a cancelled or failed document export without leaving a broken destination.
+6. **Review operations after process death.** Rotation, corner and restoration work survives recreation but not process death. Manifest writes are atomic, so the scan is safe, but the user may have to repeat an enhancement. Document that boundary or journal long operations, with attention to the order of publishing to the gallery and accepting the scan.
+7. **Share source validation.** The share path checks a file's type when the derivative graph has an entry for it, but does not reject a path without an entry. The interface only passes paths from the manifest; reject the others anyway and add the failure beside the export tests.
+8. **A way to finish after saving.** Back leaves the review; an explicit quiet action would end the journey more clearly for a batch. It needs a product decision and must not add a second primary button.
+9. **Landscape review.** Review is locked to portrait. Zoom and reading width help, but a wide print on a small phone would benefit from rotation or a full-screen landscape view. Capture guidance can stay portrait.
+
+The disabled rows of #98 still need a rendered check on a device or emulator: their dimmed state, their icon and what a screen reader says about them.
+
+#### Ideas that need evidence first
+
+- A before-and-after glare view from the reference frame and the fused result. It needs a provenance-aware way to store or rebuild a comparable single-frame JPEG, and it must say when fusion fell back.
+- The back of a photo as a sibling derivative with a card flip in review. No handwriting recognition is needed.
+- A provenance sheet: views kept and registered, fusion status, crop confidence, print size and sampling frequency, processing attempt, export and share state. The data exists.
+- Print-size presets and an aspect snap after confirmed dimensions, marked as the user's choice and not as a measurement.
+- Motion-trail feedback during a sweep, derived from motion only.
+- A warmer first-run message in the empty library, without hiding the task.
+
+#### Cost observations
+
+These are readings of the source, not measurements.
+
+- Fusion at full resolution remains the main processing cost. Beyond "Processing photo…" there is no staged progress.
+- The full-resolution sweep stream is a structural power and heat cost and belongs to a camera project of its own.
+- Acquisitions dominate storage; the working PNG and the TIFF outputs stay large.
+- The single processing worker is right for native memory safety; what users miss is the queue view that #98 begins.
+
+## Earlier reviews
+
 **Origin:** full desk review of commit `f7529e8`, 2026-07-25.
 **Status:** PRs #22–#27 addressed the initial findings. The 2026-10-03 review and implementation below supersede the older backlog where stated.
 
@@ -398,34 +561,11 @@ they should not be read as descriptions of the new implementation.
 | [#26](https://github.com/L-K-M/Kirsch/pull/26) | `Yuv420Packer.copyPlane` read ~18 M samples one indexed `ByteBuffer.get` at a time per frame, on the capture IO path, up to 22 times per sweep. Contiguous rows now bulk-copy. |
 | [#27](https://github.com/L-K-M/Kirsch/pull/27) | A kept sweep view evicted from the pairer before its `CaptureResult` was closed silently, stranding the target count and failing the entire capture after a 20-second sweep. Losses are now recorded and the deliverable count follows them down. |
 
-### Open PRs from earlier sessions that overlap this backlog
+### Earlier changes now on main
 
-Three PRs from a 2026-07-16 session (against the same base, `f7529e8`) were
-still open when this review was written and cover ground it also touches. They
-came out of an earlier project review, issue #13.
-
-| PR | Overlaps |
-|---|---|
-| [#19](https://github.com/L-K-M/Kirsch/pull/19) | Moves scan loading, the library listing, and `ScanQueue.resumePending` off the main thread — [§3.7](#37-s3-showlibrarydialog-parses-every-manifest-twice-on-the-ui-thread), [§3.9](#39-s3-scanqueue-retains-dead-activities), and part of [§3.3](#33-s2-reviewactivityoncreate-has-no-error-handling-at-all). |
-| [#20](https://github.com/L-K-M/Kirsch/pull/20) | **Same bug as #24**, solved differently, plus export EXIF — [§2.7](#27-s2-exported-images-carry-no-exif-no-icc-profile-no-orientation). |
-| [#21](https://github.com/L-K-M/Kirsch/pull/21) | Animates the coverage ring and moves the package path out of the status chip — [§3.5](#35-s3-developer-strings-and-filesystem-paths-in-the-user-facing-chip), [§5.5](#55-s3-the-sweep-percentage-can-look-stuck). |
-
-**#20 and #24 conflict, and not only textually.** Both fix "a restoration is
-created, reported as saved, and then not what gets exported", and they disagree
-about the remedy:
-
-- **#20** keeps `preview_path` on the master and asks *at save time* which
-  version to export, recording the choice as `gallery_source_path`.
-- **#24** makes the restoration the active output as it is created, so the
-  review screen and the export agree by construction, with **Use original
-  scan** to step back.
-
-One of them should merge, not both. #20 additionally carries the EXIF work of
-§2.7, which #24 does not; whichever way the version question is settled, that
-part is wanted either way.
-
-#19 also overlaps #24 lightly (both touch `ReviewActivity`'s reload path) and
-its own note predicts a textual conflict with #20.
+- [#19](https://github.com/L-K-M/Kirsch/pull/19) moved scan loading, the library listing and queue recovery off the main thread. Settings still has a separate path for enumerating packages.
+- [#20](https://github.com/L-K-M/Kirsch/pull/20) and [#24](https://github.com/L-K-M/Kirsch/pull/24) both landed. The current [scan guide](app/README.md) describes the resulting behavior. A new restoration becomes the active output. **Save to Photos** saves the displayed JPEG with capture metadata. **Use original scan** returns to the latest unrestored image and keeps the restoration. The version choice raised in July is settled.
+- [#21](https://github.com/L-K-M/Kirsch/pull/21) animated the sweep ring and removed the raw package path from the status message. The December build gives confirmation feedback on a shutter tap and as each shot is taken. The double pulse proposed in the July notes is separate.
 
 ### Verification still owed on landed work
 
