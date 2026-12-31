@@ -74,6 +74,26 @@ class ArchivalScaleReviewTest : InstrumentationTestCase() {
         }
     }
 
+    fun testScaleDialogAcceptsDecimalCommaAndPointWithoutChangingMagnitude() {
+        val manifest = createScan()
+        openScan(manifest)
+        instrumentation.runOnMainSync {
+            val dialog = (requireNotNull(activity) as ReviewActivity).createArchivalScaleDialog()
+            try {
+                val fields = descendants(requireNotNull(dialog.window).decorView).filterIsInstance<EditText>()
+                fields[0].text.append("101,625")
+                fields[1].text.append("152.4")
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick()
+                assertFalse(dialog.isShowing)
+            } finally {
+                dialog.dismiss()
+            }
+        }
+        val scale = JSONObject(manifest.readText()).getJSONObject("archival_scale")
+        assertEquals(101.625, scale.getDouble("physical_width_mm"), 0.0)
+        assertEquals(152.4, scale.getDouble("physical_height_mm"), 0.0)
+    }
+
     fun testScaleDialogPrefillsAnExistingRecordAndOffersUpdateAndRemove() {
         val manifest = createScan()
         ArchivalMetadataStore.record(manifest, 101.625, 152.4, ScaleAuthority.COPLANAR_TARGET, "target-7")
