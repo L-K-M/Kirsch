@@ -19,6 +19,7 @@ import java.io.File
 import java.time.Instant
 import java.util.Date
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 internal data class LibraryScan(
     val manifest: File,
@@ -28,29 +29,51 @@ internal data class LibraryScan(
     val error: String,
 ) {
     val failed get() = state == R.string.scan_state_failed
+    val openable get() = state != R.string.scan_state_processing && state != R.string.scan_state_waiting
 }
 
-private fun readLibrary(root: File): List<LibraryScan> {
-    if (!root.exists()) return emptyList()
-    return checkNotNull(root.listFiles()) { "Scan storage unavailable" }
-        .sortedByDescending(File::getName)
-        .mapNotNull { directory ->
-            val manifest = File(directory, "scan.json")
-            if (!manifest.isFile) return@mapNotNull null
-            val record = runCatching { ScanManifestStore.read(manifest) }.getOrNull() ?: return@mapNotNull null
-            val extensions = record.optJSONObject("extensions")
-            val state = when (record.optString("state")) {
-                "accepted" -> if (extensions?.has("gallery_uri") == true) R.string.scan_state_saved else R.string.scan_state_accepted
-                "review" -> R.string.scan_state_review
-                "failed" -> R.string.scan_state_failed
-                else -> return@mapNotNull null
+internal fun readLibrary(root: File, captureRoot: File): List<LibraryScan> {
+    val scans = if (!root.exists()) {
+        emptyList()
+    } else {
+        checkNotNull(root.listFiles()) { "Scan storage unavailable" }
+            .mapNotNull { directory ->
+                val manifest = File(directory, "scan.json")
+                if (!manifest.isFile) return@mapNotNull null
+                val record = runCatching { ScanManifestStore.read(manifest) }.getOrNull() ?: return@mapNotNull null
+                val extensions = record.optJSONObject("extensions")
+                val state = when (record.optString("state")) {
+                    "accepted" -> if (extensions?.has("gallery_uri") == true) R.string.scan_state_saved else R.string.scan_state_accepted
+                    "review" -> R.string.scan_state_review
+                    "failed" -> R.string.scan_state_failed
+                    "processing" -> R.string.scan_state_processing
+                    else -> return@mapNotNull null
+                }
+                val date = runCatching { Date.from(Instant.parse(record.getString("created_utc"))) }
+                    .getOrElse { Date(manifest.lastModified()) }
+                val saved = extensions?.optString("gallery_source_path")?.takeIf { record.optString("state") == "accepted" }
+                val path = saved?.takeIf(String::isNotBlank) ?: record.optString("preview_path")
+                LibraryScan(manifest, date, state, path.takeIf(String::isNotBlank)?.let { File(directory, it) }, record.optString("error"))
             }
-            val date = runCatching { Date.from(Instant.parse(record.getString("created_utc"))) }
-                .getOrElse { Date(manifest.lastModified()) }
-            val saved = extensions?.optString("gallery_source_path")?.takeIf { record.optString("state") == "accepted" }
-            val path = saved?.takeIf(String::isNotBlank) ?: record.optString("preview_path")
-            LibraryScan(manifest, date, state, path.takeIf(String::isNotBlank)?.let { File(directory, it) }, record.optString("error"))
-        }
+    }
+    val represented = scans.mapNotNull { it.manifest.parentFile?.name }.toSet()
+    val waiting = if (!captureRoot.exists()) {
+        emptyList()
+    } else {
+        checkNotNull(captureRoot.listFiles()) { "Capture storage unavailable" }
+            .mapNotNull waiting@{ directory ->
+                if (!directory.isDirectory || directory.name in represented) return@waiting null
+                val manifest = File(directory, "capture.json")
+                if (!manifest.isFile) return@waiting null
+                val record = runCatching { JSONObject(manifest.readText()) }.getOrNull() ?: return@waiting null
+                val accepted = record.optString("status") == "accepted" && record.optString("mode") == "yuv-420-888"
+                if (!accepted) return@waiting null
+                val date = runCatching { Date.from(Instant.parse(record.getString("created_utc"))) }
+                    .getOrElse { Date(manifest.lastModified()) }
+                LibraryScan(File(File(root, directory.name), "scan.json"), date, R.string.scan_state_waiting, null, "")
+            }
+    }
+    return (scans + waiting).sortedByDescending(LibraryScan::created)
 }
 
 internal fun Activity.showLibrary(onDismiss: () -> Unit, open: (LibraryScan) -> Unit): AlertDialog {
@@ -71,8 +94,9 @@ internal fun Activity.showLibrary(onDismiss: () -> Unit, open: (LibraryScan) -> 
         }
         .show()
     val root = ScanProcessor(this).scanRoot()
+    val captureRoot = getExternalFilesDir("captures") ?: File(filesDir, "captures")
     worker.execute {
-        val result = runCatching { readLibrary(root) }
+        val result = runCatching { readLibrary(root, captureRoot) }
         runOnUiThread {
             if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
             val scans = result.getOrElse {
@@ -119,10 +143,13 @@ internal fun Activity.showLibrary(onDismiss: () -> Unit, open: (LibraryScan) -> 
                 divider = null
                 setPadding(dp(8), dp(8), dp(8), 0)
                 adapter = object : ArrayAdapter<LibraryScan>(context, 0, scans) {
+                    override fun isEnabled(position: Int): Boolean = scans[position].openable
+
                     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                         val scan = scans[position]
                         val title = date.format(scan.created) + " · " + time.format(scan.created)
                         val row = option(title, getString(scan.state))
+                        row.alpha = if (scan.openable) 1f else 0.58f
                         val image = ImageView(context).apply {
                             scaleType = ImageView.ScaleType.CENTER_CROP
                             background = rounded(if (scan.failed) R.color.tint else R.color.soft, 12)
@@ -133,7 +160,15 @@ internal fun Activity.showLibrary(onDismiss: () -> Unit, open: (LibraryScan) -> 
                         val cached = preview?.let(cache::get)
                         if (cached != null) image.setImageBitmap(cached) else {
                             image.scaleType = ImageView.ScaleType.CENTER
-                            image.setImageDrawable(symbol(if (scan.failed) R.drawable.ic_alert else R.drawable.ic_photo))
+                            image.setImageDrawable(
+                                symbol(
+                                    when {
+                                        scan.failed -> R.drawable.ic_alert
+                                        scan.openable -> R.drawable.ic_photo
+                                        else -> R.drawable.ic_layers
+                                    },
+                                ),
+                            )
                             // ListView measures offscreen rows. Only enqueue
                             // decoding for the rows that make it onto screen.
                             if (preview != null) listThumbnail(image, preview)
