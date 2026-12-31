@@ -16,6 +16,7 @@ import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Scalar
 import org.opencv.core.Point
+import org.opencv.geometry.Geometry
 import org.opencv.imgproc.Imgproc
 
 /** Exercises the bundled native OpenCV path, rather than mocked JVM Mats. */
@@ -912,7 +913,7 @@ class ImagingQualityTest : InstrumentationTestCase() {
     /** Detail ratio of [image] moved by [shift] pixels on both axes and turned [degrees] about its centre. */
     private fun warpedRatio(image: Mat, shift: Double, degrees: Double): Double {
         val gray = Mat().also { Imgproc.cvtColor(image, it, Imgproc.COLOR_BGR2GRAY) }
-        val transform = Imgproc.getRotationMatrix2D(Point(image.cols() / 2.0, image.rows() / 2.0), degrees, 1.0)
+        val transform = Geometry.getRotationMatrix2D(Point(image.cols() / 2.0, image.rows() / 2.0), degrees, 1.0)
         transform.put(0, 2, transform.get(0, 2)[0] + shift)
         transform.put(1, 2, transform.get(1, 2)[0] + shift)
         val warped = Mat()

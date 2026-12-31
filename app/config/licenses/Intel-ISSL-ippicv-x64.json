@@ -1,0 +1,8 @@
+{
+  "_comment": "ippicv_2026.0.0_lnx_intel64_20260327_general.tgz pinned by OpenCV 5.0.0, ippicv_lnx/third-party-programs.txt, sha256 357b229c5a1f8b09628393d4485695412c544b1c49f48773a5e47e95672f6c52",
+  "hash": "Intel-ISSL-ippicv-x64",
+  "spdxId": "LicenseRef-Intel-ISSL",
+  "name": "Intel IPP ICV (x86_64 third-party notice)",
+  "url": "",
+  "content": "Copyright (C) 2024 Intel Corporation\n\nThis third-party-programs.txt file applies to the Intel(R) Integrated Performance Primitives 2026.0.0\nThere are no Third Party Programs (as defined in the Agreement) included in this version of the Intel(R) Integrated Performance Primitives."
+}

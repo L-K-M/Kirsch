@@ -11,6 +11,7 @@ import org.opencv.core.MatOfPoint
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
 import org.opencv.core.Size
+import org.opencv.geometry.Geometry
 import org.opencv.imgproc.Imgproc
 
 object PrintGeometry {
@@ -64,18 +65,18 @@ object PrintGeometry {
     }
 
     private fun detectContour(contour: MatOfPoint, minimumArea: Double, width: Int, height: Int): List<Point>? {
-        if (kotlin.math.abs(Imgproc.contourArea(contour)) < minimumArea) return null
+        if (kotlin.math.abs(Geometry.contourArea(contour)) < minimumArea) return null
         val contourPoints = contour.toArray()
         if (contourPoints.any { it.x <= 1.0 || it.y <= 1.0 || it.x >= width - 2.0 || it.y >= height - 2.0 }) return null
         val curve = MatOfPoint2f(*contourPoints)
         val approximation = MatOfPoint2f()
         try {
-            Imgproc.approxPolyDP(curve, approximation, Imgproc.arcLength(curve, true) * 0.02, true)
+            Geometry.approxPolyDP(curve, approximation, Geometry.arcLength(curve, true) * 0.02, true)
             val points = approximation.toArray()
             if (points.size != 4) return null
             val polygon = MatOfPoint(*points)
             try {
-                if (!Imgproc.isContourConvex(polygon)) return null
+                if (!Geometry.isContourConvex(polygon)) return null
             } finally {
                 polygon.release()
             }
@@ -302,7 +303,7 @@ object PrintGeometry {
         var transform: Mat? = null
         val output = Mat()
         try {
-            val mapping = Imgproc.getPerspectiveTransform(source, destination)
+            val mapping = Geometry.getPerspectiveTransform(source, destination)
             transform = mapping
             Imgproc.warpPerspective(image, output, mapping, Size(width.toDouble(), height.toDouble()), interpolation)
             return output

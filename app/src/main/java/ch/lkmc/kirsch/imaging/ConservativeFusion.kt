@@ -11,6 +11,7 @@ import org.opencv.core.CvType
 import org.opencv.core.Mat
 import org.opencv.core.Scalar
 import org.opencv.core.Size
+import org.opencv.geometry.Geometry
 import org.opencv.imgproc.Imgproc
 
 object ConservativeFusion {
@@ -273,7 +274,7 @@ object ConservativeFusion {
             // Any unsupported pixel in a 2 x 2 block counts, so the ramp
             // never starts inside glare that stays.
             Imgproc.threshold(half, half, 0.0, 255.0, Imgproc.THRESH_BINARY_INV)
-            Imgproc.distanceTransform(half, distance, Imgproc.DIST_L2, Imgproc.DIST_MASK_PRECISE)
+            Imgproc.distanceTransform(half, distance, Geometry.DIST_L2, Imgproc.DIST_MASK_PRECISE)
             distance.convertTo(half, CvType.CV_8U, 255.0 / (UNSUPPORTED_GLARE_FEATHER / 2))
             Imgproc.resize(half, weights, unsupported.size(), 0.0, 0.0, Imgproc.INTER_LINEAR)
         } finally {

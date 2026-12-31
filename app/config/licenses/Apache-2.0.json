@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared Apache-2.0 text for every Apache-2.0 component (OpenCV, kotlin-stdlib, org.jetbrains:annotations, oneTBB, ADE, FlatBuffers, cpufeatures). Copied from LICENSE in opencv-4.10.0-android-sdk.zip (GitHub release asset), sha256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30; identical to its etc/licenses/ade-LICENSE and flatbuffers-LICENSE.txt",
+  "_comment": "Shared Apache-2.0 license. LICENSE in opencv-5.0.0-android-sdk-16kb-page-fix.zip, sha256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
   "hash": "Apache-2.0",
   "spdxId": "Apache-2.0",
   "name": "Apache License 2.0",

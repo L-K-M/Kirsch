@@ -1,0 +1,14 @@
+{
+  "_comment": "opencv-5.0.0-android-sdk-16kb-page-fix.zip, sdk/etc/licenses/annoylib-LICENSE, sha256 95c519bf46158c01af843f7837c6d0616f6b3ed10549902846fbb4a801ec3423",
+  "uniqueId": "kirsch:annoy",
+  "licenses": [
+    "Apache-2.0",
+    "Apache-2.0-annoy"
+  ],
+  "name": "Annoy",
+  "artifactVersion": "OpenCV 5.0.0",
+  "website": "https://github.com/opencv/opencv/tree/5.0.0/modules/features/3rdparty/annoy",
+  "description": "Nearest-neighbor search in OpenCV features.",
+  "developers": [],
+  "tag": "bundled"
+}

@@ -1,13 +1,13 @@
 {
-  "_comment": "Apache-2.0: opencv-4.10.0-android-sdk.zip, sdk/etc/licenses/tbb-LICENSE.txt is config/licenses/Apache-2.0.json without its leading blank line; version from 3rdparty/tbb/CMakeLists.txt at opencv tag 4.10.0",
+  "_comment": "opencv-5.0.0-android-sdk-16kb-page-fix.zip, sdk/etc/licenses/tbb-LICENSE.txt, sha256 c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4. Matches Apache-2.0 after trimming.",
   "uniqueId": "kirsch:onetbb",
   "licenses": [
     "Apache-2.0"
   ],
   "name": "oneTBB",
-  "artifactVersion": "2021.11.0",
-  "website": "https://github.com/oneapi-src/oneTBB/tree/v2021.11.0",
-  "description": "Statically linked into lib/*/libopencv_java4.so by OpenCV 4.10.0.",
+  "artifactVersion": "2022.1.0",
+  "website": "https://github.com/oneapi-src/oneTBB/tree/v2022.1.0",
+  "description": "Statically linked into lib/*/libopencv_java5.so by OpenCV 5.0.0.",
   "developers": [],
   "tag": "bundled"
 }

@@ -1,0 +1,13 @@
+{
+  "_comment": "KleidiCV 26.03, source copyright lines and LICENSES/Apache-2.0.txt, sha256 074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+  "uniqueId": "kirsch:kleidicv",
+  "licenses": [
+    "Apache-2.0-kleidicv"
+  ],
+  "name": "Arm KleidiCV",
+  "artifactVersion": "26.03",
+  "website": "https://gitlab.arm.com/kleidi/kleidicv/-/tree/26.03",
+  "description": "Statically linked into lib/arm64-v8a/libopencv_java5.so by OpenCV 5.0.0.",
+  "developers": [],
+  "tag": "bundled"
+}

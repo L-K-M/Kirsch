@@ -1,14 +1,15 @@
 {
-  "_comment": "opencv-4.10.0-android-sdk.zip, sdk/etc/licenses/ippicv-EULA.txt, sha256 c1bf7165226036081d5cbe4baca565eb5e817fe56b9cf1ac7247688feb32b3e4; ippiw-EULA.txt is identical; opencv-4.10.0-android-sdk.zip, sdk/etc/licenses/ippicv-third-party-programs.txt, sha256 9e7cade36cdf1681de1258004472823acf4e09c8e9e5f7cbe810c0ccea232415",
+  "_comment": "opencv-5.0.0-android-sdk-16kb-page-fix.zip, sdk/etc/licenses/ippicv-EULA.txt, sha256 c1bf7165226036081d5cbe4baca565eb5e817fe56b9cf1ac7247688feb32b3e4 opencv-5.0.0-android-sdk-16kb-page-fix.zip, sdk/etc/licenses/ippicv-third-party-programs.txt, sha256 152d84b967b38395b7b1d52fd515a397f6cab429832001b210812a9c5c8ea2c5 ippicv_2026.0.0_lnx_intel64_20260327_general.tgz pinned by OpenCV 5.0.0, ippicv_lnx/third-party-programs.txt, sha256 357b229c5a1f8b09628393d4485695412c544b1c49f48773a5e47e95672f6c52",
   "uniqueId": "kirsch:intel-ipp-icv",
   "licenses": [
     "Intel-ISSL-ippicv",
-    "Intel-ISSL-ippicv-third-party"
+    "Intel-ISSL-ippicv-third-party",
+    "Intel-ISSL-ippicv-x64"
   ],
   "name": "Intel IPP ICV and Integration Wrappers",
-  "artifactVersion": "2021.11.0",
-  "website": "https://github.com/opencv/opencv_3rdparty/tree/fd27188235d85e552de31425e7ea0f53ba73ba53/ippicv",
-  "description": "Statically linked into lib/x86 and lib/x86_64/libopencv_java4.so by OpenCV 4.10.0 (ippicv, ippiw). Proprietary binary under the Intel Simplified Software License, not an open-source license.",
+  "artifactVersion": "2021.10.1 (x86), 2026.0.0 (x86_64)",
+  "website": "https://github.com/opencv/opencv/blob/5.0.0/3rdparty/ippicv/ippicv.cmake",
+  "description": "Statically linked into lib/x86 and lib/x86_64/libopencv_java5.so by OpenCV 5.0.0 (ipphal, ippicv, ippiw). Proprietary binary under the Intel Simplified Software License, not an open-source license.",
   "developers": [],
   "tag": "bundled"
 }
