@@ -119,6 +119,8 @@
     <string name="review_load_out_of_memory">There isn’t enough memory to open this scan.</string>
     <string name="review_load_unknown">The scan could not be opened.</string>
     <string name="scan_state_failed">Processing failed. Tap to retry.</string>
+    <string name="scan_state_processing">Processing</string>
+    <string name="scan_state_waiting">Waiting to process</string>
     <string name="retry_scan_title">Retry processing?</string>
     <string name="retry_scan_message">Your captured photos are retained. Kirsch can try processing them again.\n\n%1$s</string>
     <string name="retry_scan_confirm">Retry</string>
