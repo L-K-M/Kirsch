@@ -45,6 +45,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         const val PREF_PROFILE = "capture_profile"
         const val PREF_PRINT_ID = "print_id"
         const val PREF_CAMERA_PERMISSION_REQUESTED = "camera_permission_requested"
+        internal const val PREF_PENDING_REVIEW = "pending_review_scan_id"
 
         fun preferences(context: Context): SharedPreferences =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -82,7 +83,11 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingReviewScanId = savedInstanceState?.getString(STATE_PENDING_REVIEW)
+        pendingReviewScanId = if (savedInstanceState?.containsKey(STATE_PENDING_REVIEW) == true) {
+            savedInstanceState.getString(STATE_PENDING_REVIEW)
+        } else {
+            preferences(this).getString(PREF_PENDING_REVIEW, null)
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         SystemBars.optIn(this)
         buildUi()
@@ -105,18 +110,16 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
         shutterButton.setOnClickListener { startScan() }
         libraryButton.setOnClickListener {
-            library = showLibrary(onDismiss = { library = null }) { scan ->
-                if (scan.failed) showRetryDialog(scan)
-                else startActivity(ReviewActivity.intent(this, scan.manifest))
-            }
+            library = showLibrary(onDismiss = { library = null }, open = ::openLibraryScan)
         }
         finishButton.setOnClickListener {
             finishButton.isEnabled = false
             if (shotsTaken == 0) {
                 // No usable view yet, e.g. when tracking never locks. Reopening
                 // the camera stops both an outstanding focus lock and a sweep.
-                pendingReviewScanId?.let(cancelledCaptureIds::add)
-                pendingReviewScanId = null
+                val cancelledId = pendingReviewScanId
+                cancelledId?.let(cancelledCaptureIds::add)
+                if (cancelledId != null) clearPendingReview(cancelledId)
                 capturing = false
                 startCameraIfReady()
             } else {
@@ -136,15 +139,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         val pendingScanId = pendingReviewScanId
         if (pendingScanId != null) {
             val manifest = File(File(ScanProcessor(this).scanRoot(), pendingScanId), "scan.json")
-            val ready = manifest.isFile && runCatching {
-                JSONObject(manifest.readText()).optString("state") in setOf("review", "accepted")
-            }.getOrDefault(false)
-            if (ready) {
-                pendingReviewScanId = null
+            val state = if (manifest.isFile) {
+                runCatching { JSONObject(manifest.readText()).optString("state") }.getOrNull()
+            } else {
+                null
+            }
+            if (state in setOf("review", "accepted")) {
+                clearPendingReview(pendingScanId)
                 library?.dismiss()
                 startActivity(ReviewActivity.intent(this, manifest))
                 return
             }
+            if (state == "failed") clearPendingReview(pendingScanId)
         }
         startCameraIfReady()
         ScanQueue.resumePending(this, this)
@@ -286,6 +292,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         if (status == "accepted" && mode == "yuv-420-888") {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
+                if (captureId != null && captureId == pendingReviewScanId) persistPendingReview(captureId)
                 ScanQueue.enqueue(this, manifest, this)
             }
             return
@@ -301,7 +308,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (captureId != null && captureId == pendingReviewScanId) pendingReviewScanId = null
+            if (captureId != null && captureId == pendingReviewScanId) clearPendingReview(captureId)
             showStatus(message)
         }
     }
@@ -321,7 +328,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             val scanId = result.manifest.parentFile?.name
             if (!captureInProgress) showStatus(getString(R.string.scan_ready))
             if (resumed && !captureInProgress && scanId != null && scanId == pendingReviewScanId) {
-                pendingReviewScanId = null
+                clearPendingReview(scanId)
                 library?.dismiss()
                 startActivity(ReviewActivity.intent(this, result.manifest))
             }
@@ -331,7 +338,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onScanFailed(captureId: String, error: Throwable) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (captureId == pendingReviewScanId) pendingReviewScanId = null
+            if (captureId == pendingReviewScanId) clearPendingReview(captureId)
             if (captureInProgress) return@runOnUiThread
             showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
         }
@@ -460,14 +467,41 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         textureView.setTransform(matrix)
     }
 
+    private fun openLibraryScan(scan: LibraryScan) {
+        if (scan.failed) {
+            showRetryDialog(scan)
+            return
+        }
+        scan.manifest.parentFile?.name?.let { scanId ->
+            if (scanId == pendingReviewScanId) clearPendingReview(scanId)
+        }
+        startActivity(ReviewActivity.intent(this, scan.manifest))
+    }
+
+    private fun persistPendingReview(scanId: String) {
+        preferences(this).edit().putString(PREF_PENDING_REVIEW, scanId).commit()
+    }
+
+    private fun clearPendingReview(scanId: String) {
+        if (pendingReviewScanId == scanId) pendingReviewScanId = null
+        if (preferences(this).getString(PREF_PENDING_REVIEW, null) == scanId) {
+            preferences(this).edit().remove(PREF_PENDING_REVIEW).commit()
+        }
+    }
+
     private fun showRetryDialog(scan: LibraryScan) {
         AlertDialog.Builder(this)
             .setTitle(R.string.retry_scan_title)
             .setMessage(getString(R.string.retry_scan_message, scan.error))
             .setPositiveButton(R.string.retry_scan_confirm) { _, _ ->
-                pendingReviewScanId = scan.manifest.parentFile?.name
+                val scanId = scan.manifest.parentFile?.name
+                pendingReviewScanId = scanId
+                if (scanId != null) persistPendingReview(scanId)
                 runCatching { ScanQueue.retry(this, scan.manifest, this) }
-                    .onFailure { showStatus(getString(R.string.scan_failed, it.message ?: it.javaClass.simpleName)) }
+                    .onFailure {
+                        if (scanId != null) clearPendingReview(scanId)
+                        showStatus(getString(R.string.scan_failed, it.message ?: it.javaClass.simpleName))
+                    }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
