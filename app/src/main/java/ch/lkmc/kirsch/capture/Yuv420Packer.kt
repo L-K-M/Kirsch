@@ -88,8 +88,8 @@ object Yuv420Packer {
      * costs roughly eighteen million bounds-checked reads per frame on the
      * capture IO path. When a row is contiguous — `pixelStride == 1`, which
      * holds for luma on every device and for chroma on planar ones — the whole
-     * row is taken in one bulk transfer instead. The interleaved path is
-     * unchanged; NV12/NV21 chroma still needs a sample walk.
+     * row is taken in one bulk transfer instead. For interleaved camera
+     * chroma, read one row at a time and select samples from that array.
      */
     fun copyPlane(
         source: ByteBuffer,
@@ -136,14 +136,22 @@ object Yuv420Packer {
         require(lastRow < buffer.remaining().toLong() - lastColumn) {
             "plane buffer is too small for declared strides and crop"
         }
-        val contiguous = pixelStride == 1
+        // NV12/NV21 planes may end immediately after the last U or V sample.
+        // Reuse one row and never request the other sample of the final pair.
+        val interleavedRow = if (buffer.isDirect && pixelStride == 2) ByteArray((width - 1) * 2 + 1) else null
         var outputIndex = destinationOffset
         for (row in 0 until height) {
             val rowStart = base + (startY + row) * rowStride + startX * pixelStride
-            if (contiguous) {
+            if (pixelStride == 1) {
                 buffer.position(rowStart)
                 buffer.get(destination, outputIndex, width)
                 outputIndex += width
+            } else if (interleavedRow != null) {
+                buffer.position(rowStart)
+                buffer.get(interleavedRow)
+                for (column in 0 until width) {
+                    destination[outputIndex++] = interleavedRow[column * 2]
+                }
             } else {
                 for (column in 0 until width) {
                     destination[outputIndex++] = buffer.get(rowStart + column * pixelStride)
