@@ -7,7 +7,7 @@
 require = ["org.opencv:opencv", "org.jetbrains.kotlin:kotlin-stdlib"]
 
 [[claim]]
-paths = ["lib/*/libopencv_java4.so"]
+paths = ["lib/*/libopencv_java5.so"]
 requires = ["org.opencv:opencv"]
 reason = "OpenCV AAR; scripts/check-opencv-notices.py ties the libraries statically linked into it to its embedded build information"
 

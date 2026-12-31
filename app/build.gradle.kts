@@ -74,10 +74,12 @@ aboutLibraries {
         )
         // Intel IPP ICV in OpenCV's x86 libraries: proprietary terms, allowed for it alone.
         allowedLicensesMap.put("LicenseRef-Intel-ISSL", listOf("kirsch:intel-ipp-icv"))
+        allowedLicensesMap.put("LicenseRef-HarfBuzz", listOf("kirsch:harfbuzz"))
+        allowedLicensesMap.put("OFL-1.1", listOf("kirsch:rubik"))
     }
 }
 
 dependencies {
-    implementation("org.opencv:opencv:4.10.0")
+    implementation("org.opencv:opencv:5.1.0")
     testImplementation("junit:junit:4.13.2")
 }

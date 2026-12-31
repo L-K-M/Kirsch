@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail when the APK's notices miss code statically linked into OpenCV.
 
-libopencv_java4.so from the OpenCV AAR embeds its build information
+libopencv_java5.so from the OpenCV AAR embeds its build information
 (cv::getBuildInformation()). It names the third-party libraries linked into
 each ABI's library and their versions, which no Maven POM describes. This
 check reads that text from every lib/<abi>/libopencv_java<major>.so in the APK
@@ -31,16 +31,19 @@ BUILD_INFO_START = b"General configuration for OpenCV"
 THIRD_PARTY = {
     "libcpufeatures": "kirsch:cpufeatures",
     "libprotobuf": "kirsch:protobuf",
-    "ade": "kirsch:ade",
     "tbb": "kirsch:onetbb",
     "ittnotify": "kirsch:ittnotify",
     "libjpeg-turbo": "kirsch:libjpeg-turbo",
     "libwebp": "kirsch:libwebp",
     "libpng": "kirsch:libpng",
     "libtiff": "kirsch:libtiff",
+    "libharfbuzz": "kirsch:harfbuzz",
     "libopenjp2": "kirsch:openjpeg",
-    "IlmImf": "kirsch:openexr",
     "tegra_hal": "kirsch:carotene",
+    "kleidicv_hal": "kirsch:kleidicv",
+    "kleidicv": "kirsch:kleidicv",
+    "kleidicv_thread": "kirsch:kleidicv",
+    "ipphal": "kirsch:intel-ipp-icv",
     "ippiw": "kirsch:intel-ipp-icv",
     "ippicv": "kirsch:intel-ipp-icv",
 }
@@ -48,9 +51,9 @@ THIRD_PARTY = {
 # Code inside OpenCV modules that OpenCV installs its own license file for
 # (sdk/etc/licenses), keyed by the module names on the "To be built:" line.
 MODULE_CODE = {
-    "core": ["kirsch:softfloat"],
-    "features2d": ["kirsch:mscr-chi-table"],
-    "gapi": ["kirsch:vas-ot"],
+    "core": ["kirsch:softfloat", "kirsch:dlpack"],
+    "features": ["kirsch:mscr-chi-table", "kirsch:annoy"],
+    "imgproc": ["kirsch:rubik"],
 }
 
 # Build-information lines (label, pattern for the line's value, entry) whose
@@ -64,7 +67,7 @@ VERSIONS = [
     ("PNG", r"^build \(ver ([\d.]+)\)", "kirsch:libpng"),
     ("TIFF", r"^build \(ver \d+ - ([\d.]+)\)", "kirsch:libtiff"),
     ("JPEG 2000", r"^build \(ver ([\d.]+)\)", "kirsch:openjpeg"),
-    ("OpenEXR", r"^build \(ver ([\d.]+)\)", "kirsch:openexr"),
+    ("HarfBuzz", r"^build \(([\d.]+)\)", "kirsch:harfbuzz"),
     ("Protobuf", r"^build \(([\d.]+)\)", "kirsch:protobuf"),
     ("Flatbuffers", r"^builtin/3rdparty \(([\d.]+)\)", "kirsch:flatbuffers"),
     ("Parallel framework", r"^TBB \(ver ([\d.]+)", "kirsch:onetbb"),
@@ -161,11 +164,21 @@ def check(apk_path: str) -> list[str]:
                 continue
             required.add(THIRD_PARTY[token])
         linked |= required
+        if value(info, "OpenEXR") != "NO":
+            errors.append(f"{name}: verify OpenEXR notices, expected OpenEXR to be disabled")
+        if "kirsch:kleidicv" in required:
+            match = re.search(r"KleidiCV \(ver ([\d.]+)\)", value(info, "Custom HAL") or "")
+            if not match or not has_version(versions.get("kirsch:kleidicv", ""), match.group(1)):
+                errors.append(f"{name}: KleidiCV version missing or inconsistent with notices")
         for module in field(info, MODULES_LINE):
             required.update(MODULE_CODE.get(module, []))
         for label, pattern, ident in VERSIONS:
             line = info if label is None else value(info, label)
             if line is None:
+                if ident in required:
+                    errors.append(f"{name}: missing {label} version for linked {ident}")
+                continue
+            if label == "Intel IPP" and line == "NO" and ident not in required:
                 continue
             reported.add(label)
             match = re.search(pattern, line)

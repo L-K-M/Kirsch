@@ -1,0 +1,13 @@
+{
+  "_comment": "opencv-5.1.0-android-sdk.zip, sdk/etc/licenses/dlpack-LICENSE, sha256 3e8f6bc39276a586d60c8c5aaece2ff989262181cf2b3d2a128db58f97a9300c",
+  "uniqueId": "kirsch:dlpack",
+  "licenses": [
+    "Apache-2.0-dlpack"
+  ],
+  "name": "DLPack",
+  "artifactVersion": "OpenCV 5.1.0",
+  "website": "https://github.com/opencv/opencv/tree/5.1.0/3rdparty/dlpack",
+  "description": "Tensor interchange headers bundled with OpenCV.",
+  "developers": [],
+  "tag": "bundled"
+}

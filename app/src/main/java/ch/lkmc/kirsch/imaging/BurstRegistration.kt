@@ -6,7 +6,6 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
-import org.opencv.calib3d.Calib3d
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.KeyPoint
@@ -16,8 +15,9 @@ import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
 import org.opencv.core.Scalar
 import org.opencv.core.Size
-import org.opencv.features2d.DescriptorMatcher
-import org.opencv.features2d.ORB
+import org.opencv.features.DescriptorMatcher
+import org.opencv.features.ORB
+import org.opencv.geometry.Geometry
 import org.opencv.imgproc.Imgproc
 
 object BurstRegistration {
@@ -253,8 +253,8 @@ object BurstRegistration {
             val sourcePoints = MatOfPoint2f(*good.map { framePoints[it.queryIdx].pt }.toTypedArray()).also(temporary::add)
             val destinationPoints = MatOfPoint2f(*good.map { referencePoints[it.trainIdx].pt }.toTypedArray()).also(temporary::add)
             val inlierMask = Mat().also(temporary::add)
-            val homography = Calib3d.findHomography(
-                sourcePoints, destinationPoints, Calib3d.USAC_MAGSAC, MAXIMUM_RESIDUAL_PIXELS, inlierMask,
+            val homography = Geometry.findHomography(
+                sourcePoints, destinationPoints, Geometry.USAC_MAGSAC, MAXIMUM_RESIDUAL_PIXELS, inlierMask,
             ).also(temporary::add)
             if (homography.empty()) return rejected("homography_failed", good.size)
             val maskBytes = ByteArray(inlierMask.rows())

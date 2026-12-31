@@ -1,0 +1,13 @@
+{
+  "_comment": "opencv-5.1.0-android-sdk.zip, sdk/etc/licenses/fonts-Rubik_OFL.txt, sha256 521fa3f83e0b1a4dc0163fff2d31445c6d38c103e47a19abc8f49b4f7b1818e4",
+  "uniqueId": "kirsch:rubik",
+  "licenses": [
+    "OFL-1.1-rubik"
+  ],
+  "name": "Rubik",
+  "artifactVersion": "OpenCV 5.1.0",
+  "website": "https://github.com/opencv/opencv/tree/5.1.0/modules/imgproc/fonts",
+  "description": "Font data in the OpenCV image processing module.",
+  "developers": [],
+  "tag": "bundled"
+}
