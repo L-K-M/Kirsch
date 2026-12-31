@@ -18,6 +18,7 @@ import ch.lkmc.kirsch.capture.SweepPolicy.Guidance
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
 import java.io.File
+import java.util.Date
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -32,10 +33,16 @@ class MainActivityTest : InstrumentationTestCase() {
     private lateinit var directory: File
     private lateinit var reviewMonitor: Instrumentation.ActivityMonitor
     private val scanDirectories = mutableListOf<File>()
+    private var previousPendingReview: String? = null
 
     override fun setUp() {
         super.setUp()
         val context = instrumentation.targetContext
+        previousPendingReview = MainActivity.preferences(context)
+            .getString(MainActivity.PREF_PENDING_REVIEW, null)
+        MainActivity.preferences(context).edit()
+            .remove(MainActivity.PREF_PENDING_REVIEW)
+            .commit()
         directory = File(context.cacheDir, "main-callback-test-${UUID.randomUUID()}")
         check(directory.mkdirs())
         if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -70,6 +77,15 @@ class MainActivityTest : InstrumentationTestCase() {
         awaitQueueIdle()
         scanDirectories.forEach(File::deleteRecursively)
         if (::directory.isInitialized) directory.deleteRecursively()
+        MainActivity.preferences(instrumentation.targetContext).edit()
+            .also { editor ->
+                if (previousPendingReview == null) {
+                    editor.remove(MainActivity.PREF_PENDING_REVIEW)
+                } else {
+                    editor.putString(MainActivity.PREF_PENDING_REVIEW, previousPendingReview)
+                }
+            }
+            .commit()
         super.tearDown()
     }
 
@@ -412,6 +428,173 @@ class MainActivityTest : InstrumentationTestCase() {
             assertNull(field("pendingReviewScanId").get(activity))
         }
         assertEquals("The latest scan must still open automatically while idle", 1, reviewMonitor.hits)
+    }
+
+    fun testPersistedReadyScanOpensOnceAfterColdStart() {
+        val result = readyScan()
+        val scanId = result.manifest.parentFile!!.name
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, scanId).commit()
+
+        onMain { activity.finish() }
+        instrumentation.waitForIdleSync()
+        activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        instrumentation.waitForIdleSync()
+
+        assertEquals("A recovered ready scan should open its review once", 1, reviewMonitor.hits)
+        onMain {
+            assertNull(field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+    }
+
+    fun testCompletionBehindAnotherReviewWaitsThenOpensAfterReturning() {
+        val newer = readyScan()
+        val older = readyScan()
+        val newerId = newer.manifest.parentFile!!.name
+        instrumentation.removeMonitor(reviewMonitor)
+        reviewMonitor = instrumentation.addMonitor(ReviewActivity::class.java.name, null, false)
+        var otherReview: android.app.Activity? = null
+        try {
+            onMain {
+                field("pendingReviewScanId").set(activity, newerId)
+                activity.startActivity(ReviewActivity.intent(activity, older.manifest))
+            }
+            otherReview = requireNotNull(instrumentation.waitForMonitorWithTimeout(reviewMonitor, 5000))
+            instrumentation.waitForIdleSync()
+
+            activity.onScanReady(newer)
+            instrumentation.waitForIdleSync()
+            assertEquals("Completion must not interrupt the scan already open", 1, reviewMonitor.hits)
+            onMain {
+                assertEquals(newerId, field("pendingReviewScanId").get(activity))
+            }
+
+            instrumentation.removeMonitor(reviewMonitor)
+            reviewMonitor = instrumentation.addMonitor(ReviewActivity::class.java.name, null, true)
+            val closing = requireNotNull(otherReview)
+            onMain { closing.finish() }
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (reviewMonitor.hits < 1 && System.nanoTime() < deadline) {
+                instrumentation.waitForIdleSync()
+                Thread.sleep(50)
+            }
+            assertEquals("Returning to the camera should continue the pending scan handoff", 1, reviewMonitor.hits)
+            onMain {
+                assertNull(field("pendingReviewScanId").get(activity))
+            }
+        } finally {
+            otherReview?.let { review -> onMain { review.finish() } }
+        }
+    }
+
+    fun testOpeningPendingScanFromLibraryConsumesItsHandoff() {
+        val result = readyScan()
+        val scanId = result.manifest.parentFile!!.name
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, scanId).commit()
+        val scan = LibraryScan(result.manifest, Date(), R.string.scan_state_review, result.preview, "")
+
+        onMain {
+            field("pendingReviewScanId").set(activity, scanId)
+            openLibraryScan(scan)
+            assertNull(field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+        assertEquals("The manual open should be the one review handoff", 1, reviewMonitor.hits)
+    }
+
+    fun testOpeningDifferentScanKeepsPendingHandoff() {
+        val pending = readyScan()
+        val other = readyScan()
+        val pendingId = pending.manifest.parentFile!!.name
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, pendingId).commit()
+        val scan = LibraryScan(other.manifest, Date(), R.string.scan_state_review, other.preview, "")
+
+        onMain {
+            field("pendingReviewScanId").set(activity, pendingId)
+            openLibraryScan(scan)
+            assertEquals(pendingId, field("pendingReviewScanId").get(activity))
+            assertEquals(pendingId, preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+        assertEquals("The different scan should still open", 1, reviewMonitor.hits)
+    }
+
+    fun testScanFailureClearsPersistedHandoff() {
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, "failed-capture").commit()
+        onMain {
+            field("pendingReviewScanId").set(activity, "failed-capture")
+            activity.onScanFailed("failed-capture", IllegalStateException("verification failed"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            assertNull(field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+    }
+
+    fun testOlderScanFailureClearsOnlyItsPersistedHandoff() {
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, "failed-capture").commit()
+        onMain {
+            field("pendingReviewScanId").set(activity, "newer-capture")
+            activity.onScanFailed("failed-capture", IllegalStateException("verification failed"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            assertEquals("newer-capture", field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+    }
+
+    fun testOpeningStoredScanConsumesItBehindANewerReservation() {
+        val result = readyScan()
+        val scanId = result.manifest.parentFile!!.name
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, scanId).commit()
+        val scan = LibraryScan(result.manifest, Date(), R.string.scan_state_review, result.preview, "")
+
+        onMain {
+            field("pendingReviewScanId").set(activity, "newer-capture")
+            openLibraryScan(scan)
+            assertEquals("newer-capture", field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+        assertEquals("The stored scan should still open manually", 1, reviewMonitor.hits)
+    }
+
+    fun testAcceptedCapturePersistsOnlyTheLatestPendingHandoff() {
+        val latest = File(File(directory, "capture-latest").apply { mkdirs() }, "capture.json")
+        val older = File(File(directory, "capture-older").apply { mkdirs() }, "capture.json")
+        listOf(latest to "capture-latest", older to "capture-older").forEach { (file, id) ->
+            file.writeText(JSONObject().put("capture_id", id)
+                .put("status", "accepted").put("mode", "yuv-420-888").toString())
+        }
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        val release = blockQueue()
+        try {
+            onMain {
+                field("pendingReviewScanId").set(activity, "capture-latest")
+                activity.onCaptureFinished(older.absolutePath)
+                assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+                activity.onCaptureFinished(latest.absolutePath)
+                assertEquals("capture-latest", preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+            }
+        } finally {
+            release.countDown()
+            awaitQueueIdle()
+        }
+    }
+
+    private fun openLibraryScan(scan: LibraryScan) {
+        MainActivity::class.java.getDeclaredMethod("openLibraryScan", LibraryScan::class.java)
+            .apply { isAccessible = true }
+            .invoke(activity, scan)
     }
 
     private fun readyScan(): ScanProcessor.Result {
