@@ -19,6 +19,22 @@ class SweepMotionTest {
     }
 
     @Test
+    fun lostTrackingOrALongGapDoesNotCarryFastMotionIntoANewHold() {
+        for (lostTracking in listOf(true, false)) {
+            val motion = SweepMotion()
+            motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
+            val end = motion.move(20.0, 8, 0)
+            val before = motion.summary()
+            assertTrue(before.framesTooFast > 0)
+            val restart = end + if (lostTracking) frameNs else 2_000_000_000L
+            motion.observe(0.0, 0.0, restart, exposureNs, validMotion = !lostTracking)
+            motion.move(0.0, 3, restart)
+            assertEquals(before.framesTooFast, motion.summary().framesTooFast)
+            assertEquals(before.frames + 3, motion.summary().frames)
+        }
+    }
+
+    @Test
     fun slowSweepWithALongShutterIsNotCounted() {
         val motion = SweepMotion()
         motion.observe(0.0, 0.0, 0, exposureNs, validMotion = true)
