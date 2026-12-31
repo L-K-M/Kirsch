@@ -55,6 +55,9 @@ class CapturePackageWriter(
 
     fun persistedFrameCount(): Int = frameRecords.size
 
+    /** Frames already handed to the write path, including writes still in flight. */
+    fun deliveredFrameCount(): Int = deliveredFrameCount.get()
+
     init {
         check(framesDirectory.mkdirs() || framesDirectory.isDirectory) {
             "Unable to create capture directory: $framesDirectory"

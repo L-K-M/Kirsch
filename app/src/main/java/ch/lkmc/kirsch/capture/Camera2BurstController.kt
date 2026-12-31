@@ -1377,11 +1377,26 @@ class Camera2BurstController(
     private fun closeCameraResources(markActiveCaptureFailed: Boolean) {
         previewRestore.invalidate()
         lockPlan = null
+        val writer = activeWriter
+        // A fixed burst knows its count when the writer is created. A sweep
+        // knows it only after finishSweep has accounted for kept and dropped
+        // views; clearSweep() resets that marker, so snapshot it first.
+        val targetCount = if (requestedProfile.sweep) sweepTargetCount else writer?.requestedFrameCount ?: -1
         clearSweep()
-        if (markActiveCaptureFailed && activeWriter != null) {
-            activeWriter?.addError("Camera lifecycle ended before burst completion")
-            activeWriterGeneration = -1L
-            requestFinish(success = false)
+        if (markActiveCaptureFailed && writer != null) {
+            val preserveAcquiredFrames = CaptureLifecyclePolicy.canPreserveAcquiredFrames(
+                finalFrameCount = targetCount,
+                deliveredFrameCount = writer.deliveredFrameCount(),
+            )
+            if (preserveAcquiredFrames) {
+                writer.addWarning("Camera lifecycle ended after all acquired frames reached the write path")
+                activeWriterGeneration = -1L
+                requestFinish(success = true)
+            } else {
+                writer.addError("Camera lifecycle ended before burst completion")
+                activeWriterGeneration = -1L
+                requestFinish(success = false)
+            }
         }
         activePairer?.clear()
         activePairer = null
