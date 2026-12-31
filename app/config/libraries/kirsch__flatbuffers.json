@@ -1,13 +1,13 @@
 {
-  "_comment": "Apache-2.0: opencv-4.10.0-android-sdk.zip, sdk/etc/licenses/flatbuffers-LICENSE.txt is identical to config/licenses/Apache-2.0.json",
+  "_comment": "opencv-5.1.0-android-sdk.zip, sdk/etc/licenses/flatbuffers-LICENSE.txt, sha256 cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30. Matches Apache-2.0 after trimming.",
   "uniqueId": "kirsch:flatbuffers",
   "licenses": [
     "Apache-2.0"
   ],
   "name": "FlatBuffers",
-  "artifactVersion": "23.5.9",
-  "website": "https://github.com/opencv/opencv/tree/4.10.0/3rdparty/flatbuffers",
-  "description": "Header-only library built into OpenCV's dnn module (lib/*/libopencv_java4.so).",
+  "artifactVersion": "25.9.23",
+  "website": "https://github.com/opencv/opencv/tree/5.1.0/3rdparty/flatbuffers",
+  "description": "Header-only library built into OpenCV's dnn module (lib/*/libopencv_java5.so).",
   "developers": [],
   "tag": "bundled"
 }

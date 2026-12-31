@@ -1,13 +1,13 @@
 {
-  "_comment": "opencv-4.10.0-android-sdk.zip, sdk/etc/licenses/ittnotify-LICENSE.BSD (sha256 77cf47aa88df151faba9db8bbbfcff8e83dbe5f0ff0dac3ef76e63217f579a55), transcoded from Windows-1252 to UTF-8",
+  "_comment": "opencv-5.1.0-android-sdk.zip, sdk/etc/licenses/ittnotify-BSD-3-Clause.txt, sha256 cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a",
   "uniqueId": "kirsch:ittnotify",
   "licenses": [
     "BSD-3-Clause-ittnotify"
   ],
   "name": "Intel ITT API (ittnotify)",
-  "artifactVersion": "OpenCV 4.10.0",
-  "website": "https://github.com/opencv/opencv/tree/4.10.0/3rdparty/ittnotify",
-  "description": "Statically linked into lib/*/libopencv_java4.so by OpenCV 4.10.0. Dual licensed under BSD-3-Clause or GPL-2.0-only; used here under BSD-3-Clause.",
+  "artifactVersion": "OpenCV 5.1.0",
+  "website": "https://github.com/opencv/opencv/tree/5.1.0/3rdparty/ittnotify",
+  "description": "Statically linked into lib/*/libopencv_java5.so by OpenCV 5.1.0. Dual licensed under BSD-3-Clause or GPL-2.0-only; used here under BSD-3-Clause.",
   "developers": [],
   "tag": "bundled"
 }
