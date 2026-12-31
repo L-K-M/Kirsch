@@ -8,6 +8,25 @@ import org.junit.Test
 
 class SweepPolicyTest {
     @Test
+    fun nonFiniteMotionAndSharpnessCannotPoisonARecoveredStop() {
+        val scan = Scan()
+        scan.settle()
+        for (bad in listOf(Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY)) {
+            val rejected = scan.frame(-28.0, bad)
+            assertFalse(rejected.validMotion)
+            assertEquals(0.0, rejected.positionX, 0.0)
+            assertEquals(0.0, rejected.positionY, 0.0)
+        }
+        scan.frame(-28.0)
+        repeat(4) { assertFalse(scan.frame().keep) }
+        assertFalse(scan.frame(sharpness = Double.POSITIVE_INFINITY).keep)
+        val recovered = scan.settle()
+        assertEquals(2, recovered.keptCount)
+        assertEquals(Guidance.LEFT, recovered.guidance)
+        assertEquals(Guidance.DOWN, scan.frame(28.0).guidance)
+    }
+
+    @Test
     fun waitsForThePhoneToSettleBeforeTheFirstShot() {
         val policy = SweepPolicy(256)
         assertFalse(policy.observe(0.0, 0.0, 100.0, 0L).keep)
