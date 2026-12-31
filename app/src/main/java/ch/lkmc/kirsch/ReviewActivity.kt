@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.DigitsKeyListener
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -744,7 +745,10 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val form = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
         form.append(label(Type.NOTE, getString(R.string.review_scale_caption)))
         fun dimension(title: Int) = field().apply {
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            // The default numeric listener can silently strip a pasted comma
+            // before millimetres() gets a chance to normalize it.
+            keyListener = DigitsKeyListener.getInstance("0123456789.,")
+            setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
             form.addField(title, this)
         }
         val width = dimension(R.string.width_mm)

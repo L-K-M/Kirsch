@@ -13,7 +13,7 @@ class SweepPolicy(private val frameWidth: Int, private val outputQuarterTurns: I
         const val SHOT_COUNT = 5
         private const val MIN_TRACKING_RESPONSE = 0.1
         private const val HOLD_NS = 250_000_000L
-        private const val MAX_SAMPLE_GAP_NS = 500_000_000L
+        internal const val MAX_SAMPLE_GAP_NS = 500_000_000L
         private const val MIN_SHARPNESS_RATIO = 0.4
     }
 

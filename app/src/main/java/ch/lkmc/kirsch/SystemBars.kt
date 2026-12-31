@@ -1,6 +1,7 @@
 package ch.lkmc.kirsch
 
 import android.app.Activity
+import android.os.Build
 import android.view.View
 import android.view.WindowInsets
 
@@ -13,13 +14,15 @@ import android.view.WindowInsets
  * handling, content lands under the status bar, the display cutout, and the
  * gesture bar.
  *
- * [optIn] turns the same behavior on for every supported release rather than
- * only Android 15, so the layout is identical everywhere and the insets a view
- * receives are never already applied by the decor.
+ * [optIn] enables the same behavior on older releases. Each view receives
+ * the full insets before any padding has been applied by the decor.
  */
 object SystemBars {
     fun optIn(activity: Activity) {
-        activity.window.setDecorFitsSystemWindows(false)
+        if (Build.VERSION.SDK_INT < 35) {
+            @Suppress("DEPRECATION")
+            activity.window.setDecorFitsSystemWindows(false)
+        }
     }
 
     /**

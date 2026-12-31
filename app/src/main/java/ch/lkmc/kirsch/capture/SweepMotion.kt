@@ -57,8 +57,14 @@ class SweepMotion(private val settings: Settings = Settings()) {
     fun observe(shiftX: Double, shiftY: Double, timestampNs: Long, exposureNs: Long?, validMotion: Boolean) {
         val previous = lastTimestampNs
         lastTimestampNs = timestampNs
-        if (previous == Long.MIN_VALUE || timestampNs <= previous) return
-        if (!validMotion || !shiftX.isFinite() || !shiftY.isFinite()) return
+        // Tracking loss breaks the speed estimate. Travel before the gap
+        // must not make a stationary hold look blurred after reacquisition.
+        if (previous == Long.MIN_VALUE || timestampNs - previous !in 1..SweepPolicy.MAX_SAMPLE_GAP_NS ||
+            !validMotion || !shiftX.isFinite() || !shiftY.isFinite()
+        ) {
+            smoothedPixelsPerNs = 0.0
+            return
+        }
         val speed = hypot(shiftX, shiftY) / (timestampNs - previous)
         smoothedPixelsPerNs += settings.smoothing * (speed - smoothedPixelsPerNs)
         if (exposureNs == null || exposureNs <= 0) return
