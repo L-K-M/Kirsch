@@ -200,6 +200,23 @@ class CameraIntrinsicsMetadataTest : InstrumentationTestCase() {
         }
     }
 
+    fun testFractionalScalerCropDeclinesIntrinsics() {
+        for (coordinate in listOf("left", "top", "right", "bottom")) {
+            val crop = rectangle(0, 0, 4000, 3000)
+            crop.put(coordinate, crop.getDouble(coordinate) + 0.5)
+            assertNull("Accepted fractional scaler crop $coordinate", CameraIntrinsics.fromCapture(characteristics(), metadata(crop = crop), 2000, 1500))
+        }
+    }
+
+    fun testFractionalSensorArrayBoundsDeclineIntrinsics() {
+        for (coordinate in listOf("left", "top", "right", "bottom")) {
+            val characteristics = characteristics()
+            val active = characteristics.getJSONObject("sensor_active_array")
+            active.put(coordinate, active.getDouble(coordinate) + 0.5)
+            assertNull("Accepted fractional active array $coordinate", CameraIntrinsics.fromCapture(characteristics, metadata(), 2000, 1500))
+        }
+    }
+
     private fun streamCharacteristics(calibration: DoubleArray? = null): JSONObject = characteristics(calibration = calibration)
         .put("sensor_active_array", rectangle(0, 0, 4000, 3000))
         .put("sensor_pre_correction_active_array", rectangle(0, 0, 4000, 3000))

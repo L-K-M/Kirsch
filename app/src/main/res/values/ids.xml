@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="accessibility_zoom_in" type="id" />
+    <item name="accessibility_zoom_out" type="id" />
+    <item name="accessibility_reset_zoom" type="id" />
+    <item name="accessibility_pan_left" type="id" />
+    <item name="accessibility_pan_right" type="id" />
+    <item name="accessibility_pan_up" type="id" />
+    <item name="accessibility_pan_down" type="id" />
+</resources>

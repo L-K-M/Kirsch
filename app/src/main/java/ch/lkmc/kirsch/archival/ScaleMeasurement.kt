@@ -20,14 +20,22 @@ data class ScaleMeasurement(
     val authority: ScaleAuthority,
     val targetId: String?,
 ) {
+    val ppiX: Double = pixelWidth * 25.4 / physicalWidthMm
+    val ppiY: Double = pixelHeight * 25.4 / physicalHeightMm
+
     init {
         require(pixelWidth > 0 && pixelHeight > 0)
-        require(physicalWidthMm > 0 && physicalHeightMm > 0)
+        require(physicalWidthMm.isFinite() && physicalWidthMm > 0) {
+            "Physical width must be a finite number greater than zero"
+        }
+        require(physicalHeightMm.isFinite() && physicalHeightMm > 0) {
+            "Physical height must be a finite number greater than zero"
+        }
+        require(ppiX.isFinite() && ppiX > 0 && ppiY.isFinite() && ppiY > 0) {
+            "Physical dimensions produce an invalid sampling frequency"
+        }
         require(authority != ScaleAuthority.COPLANAR_TARGET || !targetId.isNullOrBlank()) {
             "A coplanar target measurement requires a target ID"
         }
     }
-
-    val ppiX: Double = pixelWidth * 25.4 / physicalWidthMm
-    val ppiY: Double = pixelHeight * 25.4 / physicalHeightMm
 }

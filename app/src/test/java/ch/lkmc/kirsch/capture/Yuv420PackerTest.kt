@@ -122,6 +122,61 @@ class Yuv420PackerTest {
     }
 
     @Test
+    fun copiesPlanesIntoOneSharedFrameBufferAtTheirOffsets() {
+        val frame = ByteArray(12) { 99.toByte() }
+        val y = ByteBuffer.wrap(
+            byteArrayOf(
+                1, 2, 3, 0,
+                4, 5, 6, 0,
+            ),
+        )
+        val interleavedChroma = ByteBuffer.wrap(byteArrayOf(8, 77, 9, 77, 0, 0))
+
+        Yuv420Packer.copyPlaneInto(y, rowStride = 4, pixelStride = 1, width = 3, height = 2,
+            startX = 0, startY = 0, destination = frame, destinationOffset = 1)
+        Yuv420Packer.copyPlaneInto(interleavedChroma, rowStride = 4, pixelStride = 2,
+            width = 2, height = 1, startX = 0, startY = 0, destination = frame, destinationOffset = 8)
+
+        assertEquals(99.toByte(), frame[0])
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6), frame.copyOfRange(1, 7))
+        assertEquals(99.toByte(), frame[7])
+        assertArrayEquals(byteArrayOf(8, 9), frame.copyOfRange(8, 10))
+        assertEquals(99.toByte(), frame[10])
+        assertEquals(99.toByte(), frame[11])
+    }
+
+    @Test
+    fun sharedBufferCopyRejectsAShortDestination() {
+        val source = ByteBuffer.wrap(byteArrayOf(1, 2, 3, 4))
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlaneInto(source, rowStride = 2, pixelStride = 1, width = 2, height = 2,
+                startX = 0, startY = 0, destination = ByteArray(3), destinationOffset = 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlaneInto(source, rowStride = 2, pixelStride = 1, width = 2, height = 2,
+                startX = 0, startY = 0, destination = ByteArray(4), destinationOffset = 1)
+        }
+    }
+
+    @Test
+    fun validatesDimensionsAndPlaneOffsetsBeforeCopying() {
+        val source = ByteBuffer.wrap(byteArrayOf(7, 0, 0, 8))
+        assertArrayEquals(byteArrayOf(7, 8), Yuv420Packer.copyPlane(source, 8, 3, 2, 1))
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlane(source, 8, 3, -2, 1)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlane(source, 8, 3, 1, 1, startY = 1 shl 29)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.copyPlaneInto(source, 8, 3, 65536, 65536, 0, 0, ByteArray(4), 0)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            Yuv420Packer.requireEvenI420Crop(0, 0, 0, 2)
+        }
+    }
+
+    @Test
     fun rejectsOddI420CropGeometry() {
         assertThrows(IllegalArgumentException::class.java) {
             Yuv420Packer.requireEvenI420Crop(left = 1, top = 0, width = 4, height = 4)

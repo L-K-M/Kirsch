@@ -1,11 +1,6 @@
 package ch.lkmc.kirsch.scan
 
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.UUID
 import org.json.JSONObject
 
 object ScanManifestStore {
@@ -25,21 +20,6 @@ object ScanManifestStore {
     fun <T> locked(action: () -> T): T = synchronized(lock, action)
 
     private fun writeLocked(destination: File, value: JSONObject) {
-        check(destination.parentFile?.mkdirs() != false || destination.parentFile?.isDirectory == true)
-        val temporary = File(destination.parentFile, ".${destination.name}.${UUID.randomUUID()}.partial")
-        FileOutputStream(temporary).use { output ->
-            output.write((value.toString(2) + "\n").toByteArray())
-            output.fd.sync()
-        }
-        try {
-            Files.move(
-                temporary.toPath(),
-                destination.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: AtomicMoveNotSupportedException) {
-            Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        ScanFileWriter.writeBytes(destination, (value.toString(2) + "\n").toByteArray(Charsets.UTF_8))
     }
 }

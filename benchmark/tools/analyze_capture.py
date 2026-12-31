@@ -48,10 +48,18 @@ def _exposure_product(meta):
 
 
 def audit(cap_dir):
+    """Checks per-frame metadata for consistency and prints a JSON report.
+
+    A HAL need not report every field on every frame, so a value that is
+    missing is never compared with one that is reported. Returns 1 when
+    there is a finding.
+    """
     manifest, frames = load_package(cap_dir)
     metas = [f["meta"] for f in frames]
     findings = []
     notes = []
+    if not metas:
+        findings.append("capture has no frames to audit")
 
     products = [p for p in (_exposure_product(m) for m in metas) if p is not None]
     if len(products) < len(metas):
@@ -76,38 +84,49 @@ def audit(cap_dir):
                 "radiometric normalization required before fusion"
             )
 
-    gain_sets = {tuple(m.get("color_correction_gains", [])) for m in metas}
+    present_gains = [m.get("color_correction_gains") for m in metas]
+    gain_sets = {tuple(gains) for gains in present_gains if gains}
+    missing_gains = sum(not gains for gains in present_gains)
     if len(gain_sets) > 1:
         findings.append(f"color-correction gains changed mid-burst: {sorted(gain_sets)}")
-    gains = metas[0].get("color_correction_gains")
-    if gains and len(gains) == 4:
+    if gain_sets and missing_gains:
+        findings.append(f"color-correction gains missing on {missing_gains}/{len(metas)} frames")
+    for gains in present_gains:
+        if not gains or len(gains) != 4:
+            continue
         r, g_even, g_odd, b = gains
         gains_in_range = all(0.5 <= v <= 8 for v in gains)
         split = abs(g_even - g_odd) / max(g_even, g_odd) if gains_in_range else 1.0
-        if split > 0.05 or not gains_in_range:
-            # Field evidence (GRL-AL10): the HAL reports junk gains in
-            # results regardless of mode. They only harm the image when AWB
-            # is OFF and the values are actually applied; under auto/locked
-            # AWB they are informational noise.
-            awb_modes = {m.get("awb_mode") for m in metas}
-            if len(awb_modes) > 1:
-                notes.append(
-                    f"awb_mode inconsistent across frames: {sorted(str(v) for v in awb_modes)}"
-                )
-            if awb_modes == {0}:
-                findings.append(
-                    f"implausible WB gains {gains} (green split {split * 100:.0f}%) "
-                    "applied with AWB off: unrecoverable color cast; prefer AWB lock"
-                )
-            else:
-                notes.append(
-                    f"HAL reports implausible informational WB gains {gains} under "
-                    "auto/locked AWB; do not trust result-reported gains on this device"
-                )
+        if gains_in_range and split <= 0.05:
+            continue
+        # Field evidence (GRL-AL10): the HAL reports junk gains in
+        # results regardless of mode. They only harm the image when AWB
+        # is OFF and the values are actually applied; under auto/locked
+        # AWB they are informational noise.
+        awb_modes = {m.get("awb_mode") for m in metas}
+        if len(awb_modes) > 1:
+            notes.append(
+                f"awb_mode inconsistent across frames: {sorted(str(v) for v in awb_modes)}"
+            )
+        if awb_modes == {0}:
+            findings.append(
+                f"implausible WB gains {gains} (green split {split * 100:.0f}%) "
+                "applied with AWB off: unrecoverable color cast; prefer AWB lock"
+            )
+        else:
+            notes.append(
+                f"HAL reports implausible informational WB gains {gains} under "
+                "auto/locked AWB; do not trust result-reported gains on this device"
+            )
+        break
 
-    focus = {m.get("lens_focus_distance_diopters") for m in metas}
-    if len(focus) > 1:
-        findings.append(f"focus distance changed mid-burst: {sorted(focus)}")
+    reported = [m.get("lens_focus_distance_diopters") for m in metas]
+    distances = sorted({distance for distance in reported if distance is not None}, key=str)
+    missing = reported.count(None)
+    if len(distances) > 1:
+        findings.append(f"focus distance changed mid-burst: {distances}")
+    elif distances and missing:
+        findings.append(f"focus distance is missing on {missing}/{len(metas)} frames")
     fired = [m for m in metas if m.get("flash_state") == 3]
     if fired and len(fired) != len(metas):
         findings.append(f"flash fired in {len(fired)}/{len(metas)} frames: mixed illumination stack")

@@ -122,6 +122,29 @@ object ConservativeFusion {
         masks: List<Mat>,
         referenceIndex: Int,
         contributingFrameCount: Int = images.size,
+    ): Result = fuseInternal(images, masks, referenceIndex, contributingFrameCount, defaultWorkers(images))
+
+    /** Explicit worker count for deterministic parallel-versus-sequential tests. */
+    internal fun fuseWithWorkers(
+        images: List<Mat>,
+        masks: List<Mat>,
+        referenceIndex: Int,
+        contributingFrameCount: Int,
+        workers: Int,
+    ): Result = fuseInternal(images, masks, referenceIndex, contributingFrameCount, workers)
+
+    private fun defaultWorkers(images: List<Mat>): Int {
+        val height = images.firstOrNull()?.rows() ?: return 1
+        if (height <= 0) return 1
+        return min(height, maxOf(1, Runtime.getRuntime().availableProcessors() - 1))
+    }
+
+    private fun fuseInternal(
+        images: List<Mat>,
+        masks: List<Mat>,
+        referenceIndex: Int,
+        contributingFrameCount: Int,
+        requestedWorkers: Int,
     ): Result {
         require(images.isNotEmpty() && images.size == masks.size)
         require(referenceIndex in images.indices)
@@ -130,6 +153,7 @@ object ConservativeFusion {
         require(images.all { it.rows() == height && it.cols() == width && it.type() == CvType.CV_8UC3 })
         require(height > 0 && width > 0)
         require(masks.all { it.rows() == height && it.cols() == width && it.type() == CvType.CV_8UC1 })
+        require(requestedWorkers >= 1)
         val confidenceDivisor = contributingFrameCount.coerceIn(1, images.size)
         val output = Mat()
         val confidence = Mat()
@@ -137,72 +161,29 @@ object ConservativeFusion {
         val supportedHighlights = Mat()
         val replacementWeights = Mat()
         val details = Mat()
-        // After the highlight mask is complete, rows are independent, so
-        // splitting the row range across workers is a pure speedup: the output
-        // is byte-identical to the sequential order. Mat.get/put on disjoint
-        // rows are plain native copies with no shared state, and Future.get
-        // provides the happens-before edge for the workers' writes.
-        val workers = min(height, maxOf(1, Runtime.getRuntime().availableProcessors() - 1))
+        // Both highlight rows and fusion rows are independent, so splitting the
+        // row range across workers is a pure speedup: the output is
+        // byte-identical to the sequential order. Mat.get/put on disjoint rows
+        // are plain native copies with no shared state, and Future.get provides
+        // the happens-before edge for the workers' writes.
+        val workers = requestedWorkers.coerceAtMost(height)
         try {
             output.create(height, width, CvType.CV_8UC3)
             confidence.create(height, width, CvType.CV_8UC1)
             failure.create(height, width, CvType.CV_8UC1)
             supportedHighlights.create(height, width, CvType.CV_8UC1)
             val glareDonors = GlareDonors(images, masks, referenceIndex)
-            val unsupportedGlare = findSupportedHighlights(images, masks, referenceIndex, glareDonors, supportedHighlights)
+            val unsupportedGlare = findSupportedHighlights(
+                images, masks, referenceIndex, glareDonors, supportedHighlights, workers,
+            )
             try {
                 featherTowards(unsupportedGlare, replacementWeights)
             } finally {
                 unsupportedGlare.release()
             }
             findDetail(images[referenceIndex], details)
-            if (workers <= 1) {
-                fuseRows(images, masks, glareDonors, supportedHighlights, replacementWeights, details, referenceIndex, 0, height, width, confidenceDivisor, output, confidence, failure)
-            } else {
-                val executor = Executors.newFixedThreadPool(workers)
-                try {
-                    val bandRows = (height + workers - 1) / workers
-                    val bands = (0 until workers).mapNotNull { band ->
-                        val rowStart = band * bandRows
-                        val rowEnd = min(height, rowStart + bandRows)
-                        if (rowStart >= rowEnd) {
-                            null
-                        } else {
-                            executor.submit {
-                                fuseRows(images, masks, glareDonors, supportedHighlights, replacementWeights, details, referenceIndex, rowStart, rowEnd, width, confidenceDivisor, output, confidence, failure)
-                            }
-                        }
-                    }
-                    try {
-                        bands.forEach { band -> band.get() }
-                    } catch (error: ExecutionException) {
-                        // Best-effort cancellation: the row loops are
-                        // compute-bound native calls, so interruption may not
-                        // stop bands that already started; the first failure is
-                        // what the caller reports either way.
-                        executor.shutdownNow()
-                        throw error.cause ?: error
-                    } catch (interrupted: InterruptedException) {
-                        executor.shutdownNow()
-                        Thread.currentThread().interrupt()
-                        throw interrupted
-                    }
-                } finally {
-                    executor.shutdown()
-                    // On success every future was already awaited, so this
-                    // returns immediately. After a failure it blocks until the
-                    // surviving bands stop, guaranteeing no worker touches the
-                    // output Mats once fuse() unwinds.
-                    var interrupted = false
-                    while (!executor.isTerminated) {
-                        try {
-                            executor.awaitTermination(1, TimeUnit.SECONDS)
-                        } catch (_: InterruptedException) {
-                            interrupted = true
-                        }
-                    }
-                    if (interrupted) Thread.currentThread().interrupt()
-                }
+            forEachRowBand(workers, height) { rowStart, rowEnd ->
+                fuseRows(images, masks, glareDonors, supportedHighlights, replacementWeights, details, referenceIndex, rowStart, rowEnd, width, confidenceDivisor, output, confidence, failure)
             }
             return Result(output, confidence, failure)
         } catch (error: Throwable) {
@@ -214,6 +195,55 @@ object ConservativeFusion {
             supportedHighlights.release()
             replacementWeights.release()
             details.release()
+        }
+    }
+
+    private fun forEachRowBand(workers: Int, height: Int, action: (Int, Int) -> Unit) {
+        if (workers <= 1) {
+            action(0, height)
+            return
+        }
+        val executor = Executors.newFixedThreadPool(workers)
+        try {
+            val bandRows = (height + workers - 1) / workers
+            val bands = (0 until workers).mapNotNull { band ->
+                val rowStart = band * bandRows
+                val rowEnd = min(height, rowStart + bandRows)
+                if (rowStart >= rowEnd) {
+                    null
+                } else {
+                    executor.submit { action(rowStart, rowEnd) }
+                }
+            }
+            try {
+                bands.forEach { band -> band.get() }
+            } catch (error: ExecutionException) {
+                // Best-effort cancellation: the row loops are compute-bound
+                // native calls, so interruption may not stop bands that already
+                // started; the first failure is what the caller reports either
+                // way.
+                executor.shutdownNow()
+                throw error.cause ?: error
+            } catch (interrupted: InterruptedException) {
+                executor.shutdownNow()
+                Thread.currentThread().interrupt()
+                throw interrupted
+            }
+        } finally {
+            executor.shutdown()
+            // On success every future was already awaited, so this returns
+            // immediately. After a failure it blocks until the surviving bands
+            // stop, guaranteeing no worker touches shared Mats once the caller
+            // unwinds.
+            var interrupted = false
+            while (!executor.isTerminated) {
+                try {
+                    executor.awaitTermination(1, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt()
         }
     }
 
@@ -353,16 +383,9 @@ object ConservativeFusion {
      * returned mask.
      */
     private fun findSupportedHighlights(
-        images: List<Mat>, masks: List<Mat>, referenceIndex: Int, donors: GlareDonors, highlights: Mat,
+        images: List<Mat>, masks: List<Mat>, referenceIndex: Int, donors: GlareDonors, highlights: Mat, workers: Int,
     ): Mat {
         val width = highlights.cols()
-        val imageRows = images.map { ByteArray(width * 3) }
-        val maskRows = masks.map { ByteArray(width) }
-        val highlightRow = ByteArray(width)
-        val donorRows = images.map { ByteArray(width) }
-        val candidateRow = ByteArray(width)
-        val sampleIndices = IntArray(images.size)
-        val sampleLumas = IntArray(images.size)
         val candidates = Mat()
         val support = Mat()
         val diameter = HIGHLIGHT_SUPPORT_DIAMETER.toDouble()
@@ -371,44 +394,8 @@ object ConservativeFusion {
         var fringe: Mat? = null
         try {
             candidates.create(highlights.rows(), width, CvType.CV_8UC1)
-            for (row in 0 until highlights.rows()) {
-                images.forEachIndexed { index, image ->
-                    image.get(row, 0, imageRows[index])
-                    masks[index].get(row, 0, maskRows[index])
-                    donors.excludedRow(index, row, donorRows[index])
-                }
-                for (column in 0 until width) {
-                    highlightRow[column] = 0
-                    candidateRow[column] = 0
-                    if (maskRows[referenceIndex][column].toInt() and 0xff == 0) continue
-                    val offset = column * 3
-                    val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donorRows)
-                    // The reference is never excluded as a donor and its
-                    // mask was checked above, so it is always a sample.
-                    val reference = (0 until count).firstOrNull { sampleIndices[it] == referenceIndex } ?: continue
-                    // Registration coverage, not donor exclusion: a view
-                    // excluded as a donor still shows how far the
-                    // reference is lifted. Any lift past the agreement
-                    // tolerance counts: where every view shows glare, the
-                    // spread stays small while the corrected area beside it
-                    // is far darker.
-                    var covering = 0
-                    var darkest = sampleLumas[reference]
-                    maskRows.forEachIndexed { index, mask ->
-                        if (mask[column].toInt() != 0) {
-                            covering++
-                            darkest = minOf(darkest, lumaAt(imageRows[index], offset))
-                        }
-                    }
-                    if (covering < MINIMUM_CLEAN_VIEWS + 1 || sampleLumas[reference] - darkest > AGREEMENT_TOLERANCE) {
-                        candidateRow[column] = 0xff.toByte()
-                    }
-                    val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
-                    if (anchor < 0) continue
-                    highlightRow[column] = (sampleLumas[reference] - sampleLumas[anchor]).toByte()
-                }
-                highlights.put(row, 0, highlightRow)
-                candidates.put(row, 0, candidateRow)
+            forEachRowBand(workers, highlights.rows()) { rowStart, rowEnd ->
+                highlightRows(images, masks, referenceIndex, donors, highlights, candidates, rowStart, rowEnd)
             }
             // Requiring a completely solid patch loses reflections crossing
             // white print detail or gaps in registration. Seek a dense core,
@@ -454,6 +441,66 @@ object ConservativeFusion {
             support.release()
             fringe?.release()
             kernel?.release()
+        }
+    }
+
+    /** Computes [highlights] and [candidates] for one disjoint band of rows. */
+    private fun highlightRows(
+        images: List<Mat>,
+        masks: List<Mat>,
+        referenceIndex: Int,
+        donors: GlareDonors,
+        highlights: Mat,
+        candidates: Mat,
+        rowStart: Int,
+        rowEnd: Int,
+    ) {
+        val width = highlights.cols()
+        val imageRows = images.map { ByteArray(width * 3) }
+        val maskRows = masks.map { ByteArray(width) }
+        val highlightRow = ByteArray(width)
+        val donorRows = images.map { ByteArray(width) }
+        val candidateRow = ByteArray(width)
+        val sampleIndices = IntArray(images.size)
+        val sampleLumas = IntArray(images.size)
+        val donorScratch = donors.newRowScratch()
+        for (row in rowStart until rowEnd) {
+            images.forEachIndexed { index, image ->
+                image.get(row, 0, imageRows[index])
+                masks[index].get(row, 0, maskRows[index])
+                donors.excludedRow(index, row, donorRows[index], donorScratch)
+            }
+            for (column in 0 until width) {
+                highlightRow[column] = 0
+                candidateRow[column] = 0
+                if (maskRows[referenceIndex][column].toInt() and 0xff == 0) continue
+                val offset = column * 3
+                val count = collectSamples(imageRows, maskRows, column, sampleIndices, sampleLumas, donorRows)
+                // The reference is never excluded as a donor and its mask was
+                // checked above, so it is always a sample.
+                val reference = (0 until count).firstOrNull { sampleIndices[it] == referenceIndex } ?: continue
+                // Registration coverage, not donor exclusion: a view excluded
+                // as a donor still shows how far the reference is lifted. Any
+                // lift past the agreement tolerance counts: where every view
+                // shows glare, the spread stays small while the corrected area
+                // beside it is far darker.
+                var covering = 0
+                var darkest = sampleLumas[reference]
+                maskRows.forEachIndexed { index, mask ->
+                    if (mask[column].toInt() != 0) {
+                        covering++
+                        darkest = minOf(darkest, lumaAt(imageRows[index], offset))
+                    }
+                }
+                if (covering < MINIMUM_CLEAN_VIEWS + 1 || sampleLumas[reference] - darkest > AGREEMENT_TOLERANCE) {
+                    candidateRow[column] = 0xff.toByte()
+                }
+                val anchor = cleanAnchor(imageRows, offset, sampleIndices, sampleLumas, count, referenceIndex)
+                if (anchor < 0) continue
+                highlightRow[column] = (sampleLumas[reference] - sampleLumas[anchor]).toByte()
+            }
+            highlights.put(row, 0, highlightRow)
+            candidates.put(row, 0, candidateRow)
         }
     }
 
@@ -523,11 +570,12 @@ object ConservativeFusion {
         val donorRows = images.map { ByteArray(width) }
         val sampleIndices = IntArray(images.size)
         val sampleLumas = IntArray(images.size)
+        val donorScratch = donors.newRowScratch()
         for (row in rowStart until rowEnd) {
             images.forEachIndexed { index, image ->
                 image.get(row, 0, imageRows[index])
                 masks[index].get(row, 0, maskRows[index])
-                donors.excludedRow(index, row, donorRows[index])
+                donors.excludedRow(index, row, donorRows[index], donorScratch)
             }
             supportedHighlights.get(row, 0, highlightRow)
             replacementWeights.get(row, 0, weightRow)

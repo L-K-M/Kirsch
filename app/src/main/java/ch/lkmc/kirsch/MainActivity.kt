@@ -34,6 +34,7 @@ import ch.lkmc.kirsch.capture.SweepPolicy
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.Listener {
@@ -43,6 +44,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         const val PREFS_NAME = "kirsch-settings"
         const val PREF_PROFILE = "capture_profile"
         const val PREF_PRINT_ID = "print_id"
+        const val PREF_CAMERA_PERMISSION_REQUESTED = "camera_permission_requested"
 
         fun preferences(context: Context): SharedPreferences =
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -60,19 +62,22 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     private lateinit var libraryButton: TextView
     private lateinit var settingsButton: TextView
     private lateinit var controller: Camera2BurstController
+    private lateinit var retryButton: TextView
     private var resumed = false
     private var capturing = false
+    private var cameraFailed = false
+    private val shutterGate = ShutterGate()
+    private val captureInProgress get() = capturing || shutterGate.pending
     private var previewWidth = 0
     private var previewHeight = 0
     private var pendingReviewScanId: String? = null
     private lateinit var finishButton: TextView
     private var shotsTaken = 0
-    @Volatile private var cancelledCaptureId: String? = null
+    private val cancelledCaptureIds = ConcurrentHashMap.newKeySet<String>()
     private lateinit var hint: TextView
     private lateinit var permissionView: View
     private lateinit var allowButton: TextView
     private var cameraReady = false
-    private var permissionRequested = false
     private var library: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -110,7 +115,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (shotsTaken == 0) {
                 // No usable view yet, e.g. when tracking never locks. Reopening
                 // the camera stops both an outstanding focus lock and a sweep.
-                cancelledCaptureId = pendingReviewScanId
+                pendingReviewScanId?.let(cancelledCaptureIds::add)
                 pendingReviewScanId = null
                 capturing = false
                 startCameraIfReady()
@@ -147,6 +152,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
 
     override fun onPause() {
         resumed = false
+        shutterGate.clear()
         controller.stop()
         super.onPause()
     }
@@ -173,17 +179,20 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         ) {
             startCameraIfReady()
         } else if (requestCode == CAMERA_PERMISSION_REQUEST) {
+            setCameraPermissionRequested(true)
             showPermission()
         }
     }
 
     private fun startScan() {
+        if (capturing || !shutterGate.begin()) return
         val printId = preferences(this).getString(PREF_PRINT_ID, null)
             ?.takeIf(String::isNotBlank)
             ?: getString(R.string.unassigned_print_id)
         statusChip.show(false)
         shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         pendingReviewScanId = controller.capture(printId, textureView.display?.rotation ?: Surface.ROTATION_0)
+        refreshControls()
     }
 
     // Camera2BurstController.Listener
@@ -195,21 +204,25 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onBusyChanged(busy: Boolean) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
+            shutterGate.clear()
             capturing = busy
             refreshControls()
+        }
+    }
+
+    override fun onCaptureRejected(captureId: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId == pendingReviewScanId) {
+                shutterGate.clear()
+                refreshControls()
+            }
         }
     }
 
     override fun onSweepProgress(keptFrames: Int, guidance: SweepPolicy.Guidance) {
         runOnUiThread {
             if (isFinishing || isDestroyed || !capturing || !finishButton.isEnabled) return@runOnUiThread
-            if (keptFrames != shotsTaken) {
-                shotsTaken = keptFrames
-                shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                overlay.showSweeping(keptFrames)
-                finishButton.setText(R.string.finish_scan)
-            }
-            finishButton.show(guidance != SweepPolicy.Guidance.DONE)
             val prompt = when (guidance) {
                 SweepPolicy.Guidance.HOLD -> if (keptFrames == 0) R.string.sweep_hold_still else R.string.sweep_hold
                 SweepPolicy.Guidance.RIGHT -> R.string.sweep_right
@@ -220,6 +233,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 SweepPolicy.Guidance.DONE -> R.string.saving_shots
             }
             val message = getString(prompt)
+            if (keptFrames != shotsTaken) {
+                shotsTaken = keptFrames
+                shutterButton.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                overlay.showSweeping(keptFrames, guidance, message)
+                overlay.announceForAccessibility(
+                    getString(R.string.sweep_views_progress, keptFrames, SweepPolicy.SHOT_COUNT),
+                )
+                finishButton.setText(R.string.finish_scan)
+            } else if (keptFrames > 0) {
+                overlay.showSweeping(keptFrames, guidance, message)
+            }
+            finishButton.show(guidance != SweepPolicy.Guidance.DONE)
             if (statusChip.text != message || !statusChip.isShown) showStatus(message)
         }
     }
@@ -229,6 +254,8 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (!resumed) return@runOnUiThread
             cameraReady = true
+            cameraFailed = false
+            shutterGate.clear()
             if (statusChip.text == getString(R.string.camera_starting)) statusChip.show(false)
             refreshControls()
             previewWidth = width
@@ -237,10 +264,23 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
     }
 
+    override fun onCameraUnavailable(message: String) {
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            cameraReady = false
+            cameraFailed = true
+            shutterGate.clear()
+            refreshControls()
+            showStatus(message)
+        }
+    }
+
     override fun onCaptureFinished(manifestPath: String) {
         val manifest = File(manifestPath)
         val record = runCatching { JSONObject(manifest.readText()) }.getOrNull()
-        if (record != null && record.optString("capture_id") == cancelledCaptureId) return
+        val captureId = record?.optString("capture_id")?.takeIf(String::isNotBlank)
+            ?: manifest.parentFile?.name
+        if (captureId != null && cancelledCaptureIds.remove(captureId)) return
         val status = record?.optString("status")
         val mode = record?.optString("mode")
         if (status == "accepted" && mode == "yuv-420-888") {
@@ -248,30 +288,39 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 ScanQueue.enqueue(this, manifest, this)
             }
-        } else if (status == "accepted") {
-            showStatus(getString(R.string.raw_acquisition_saved))
+            return
+        }
+        val message = if (status == "accepted") {
+            getString(R.string.raw_acquisition_saved)
         } else {
-            val message = when (record?.optInt("persisted_frame_count", -1)) {
+            getString(when (record?.optInt("persisted_frame_count", -1)) {
                 null, -1 -> R.string.capture_not_processed
                 0 -> R.string.no_shots
                 else -> R.string.partial_capture
-            }
-            showStatus(getString(message))
+            })
+        }
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId != null && captureId == pendingReviewScanId) pendingReviewScanId = null
+            showStatus(message)
         }
     }
 
     // ScanQueue.Listener
 
     override fun onScanQueued(captureId: String) {
-        showStatus(getString(R.string.scan_queued))
+        runOnUiThread {
+            if (isFinishing || isDestroyed || captureInProgress) return@runOnUiThread
+            showStatus(getString(R.string.scan_queued))
+        }
     }
 
     override fun onScanReady(result: ScanProcessor.Result) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             val scanId = result.manifest.parentFile?.name
-            if (!capturing) showStatus(getString(R.string.scan_ready))
-            if (resumed && !capturing && scanId != null && scanId == pendingReviewScanId) {
+            if (!captureInProgress) showStatus(getString(R.string.scan_ready))
+            if (resumed && !captureInProgress && scanId != null && scanId == pendingReviewScanId) {
                 pendingReviewScanId = null
                 library?.dismiss()
                 startActivity(ReviewActivity.intent(this, result.manifest))
@@ -280,7 +329,12 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     override fun onScanFailed(captureId: String, error: Throwable) {
-        showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (captureId == pendingReviewScanId) pendingReviewScanId = null
+            if (captureInProgress) return@runOnUiThread
+            showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
+        }
     }
 
     private fun showStatus(message: String) {
@@ -293,20 +347,21 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     }
 
     private fun refreshControls() {
-        shutterButton.isEnabled = cameraReady && !capturing
+        shutterButton.isEnabled = cameraReady && !captureInProgress
         shutterButton.alpha = if (shutterButton.isEnabled) 1f else 0.38f
         listOf(libraryButton, settingsButton).forEach {
-            it.isEnabled = !capturing
-            it.alpha = if (capturing) 0.45f else 1f
+            it.isEnabled = !captureInProgress
+            it.alpha = if (captureInProgress) 0.45f else 1f
         }
-        if (cameraReady && !capturing) overlay.showFraming() else overlay.hide()
+        if (cameraReady && !captureInProgress) overlay.showFraming() else overlay.hide()
         shotsTaken = 0
         finishButton.setText(android.R.string.cancel)
         finishButton.show(false)
         finishButton.isEnabled = true
+        retryButton.show(cameraFailed && !captureInProgress)
         val profile = selectedProfile(preferences(this))
         hint.setText(if (profile.sweep) R.string.framing_hint else profile.shortName)
-        hint.show(cameraReady && !capturing && statusChip.visibility != View.VISIBLE)
+        hint.show(cameraReady && !captureInProgress && statusChip.visibility != View.VISIBLE)
     }
 
     private fun showPermission() {
@@ -320,8 +375,19 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
     }
 
+    private fun cameraPermissionRequested(): Boolean =
+        preferences(this).getBoolean(PREF_CAMERA_PERMISSION_REQUESTED, false)
+
+    private fun setCameraPermissionRequested(requested: Boolean) {
+        val preferences = preferences(this)
+        if (preferences.getBoolean(PREF_CAMERA_PERMISSION_REQUESTED, false) == requested) return
+        preferences.edit().putBoolean(PREF_CAMERA_PERMISSION_REQUESTED, requested).apply()
+    }
+
     private fun requestCamera() {
-        permissionRequested = true
+        // Remember the ask so a recreation or fresh launch after denial shows
+        // the recovery panel instead of immediately prompting again.
+        setCameraPermissionRequested(true)
         requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
     }
 
@@ -329,15 +395,27 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         if (!resumed || !textureView.isAvailable) return
         val profile = selectedProfile(preferences(this))
         cameraReady = false
+        cameraFailed = false
+        shutterGate.clear()
         statusChip.show(false)
         refreshControls()
-        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            if (permissionRequested) showPermission() else requestCamera()
-            return
+        val step = cameraPermissionStep(
+            granted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
+            requestedBefore = cameraPermissionRequested(),
+        )
+        when (step) {
+            CameraPermissionStep.REQUEST -> requestCamera()
+            CameraPermissionStep.SHOW_RECOVERY -> showPermission()
+            CameraPermissionStep.START -> {
+                // Access was granted, possibly after a denial or a trip to
+                // settings. A later revocation should be allowed to ask the
+                // system again.
+                setCameraPermissionRequested(false)
+                permissionView.show(false)
+                showStatus(getString(R.string.camera_starting))
+                controller.start(profile)
+            }
         }
-        permissionView.show(false)
-        showStatus(getString(R.string.camera_starting))
-        controller.start(profile)
     }
 
     /**
@@ -419,6 +497,18 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         header.addView(brand)
         header.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
         header.addView(finishButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { marginStart = dp(12) })
+        retryButton = label(Type.ACTION, getString(R.string.camera_retry), R.color.gold).apply {
+            background = pressable(R.color.camera_surface, 28, R.color.paper)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            isFocusable = true
+            setOnClickListener { startCameraIfReady() }
+            show(false)
+        }
+        header.addView(retryButton, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
         ).apply { marginStart = dp(12) })
         root.append(header)

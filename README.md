@@ -8,7 +8,7 @@ Kirsch produces glare-reduced digital copies of printed photographs on Android. 
 > LLM disclosure: This codebase was written with substantial help from large language models: AI coding agents working from the [`AGENTS.md`](AGENTS.md) brief in this repo.
 
 - a versioned physical-print benchmark protocol and standard-library validator
-- capability-driven Camera2 RAW acquisition, YUV quality sweep, and single-frame capture
+- a guided five-shot glare scan, capability-driven Camera2 RAW acquisition, a fixed nine-frame YUV burst, and single-frame capture
 - on-device ORB/MAGSAC++ registration, exposure normalization, conservative temporal fusion, and confidence/failure maps
 - automatic print geometry with manual corner correction, batch processing, JPEG and TIFF-container export, and derivative provenance
 - explicit restored derivatives for descreening, dust/scratch removal, fade correction, and classical upscaling
