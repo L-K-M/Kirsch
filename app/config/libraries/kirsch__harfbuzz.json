@@ -1,0 +1,13 @@
+{
+  "_comment": "opencv-5.1.0-android-sdk.zip, sdk/etc/licenses/harfbuzz-COPYING, sha256 ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64",
+  "uniqueId": "kirsch:harfbuzz",
+  "licenses": [
+    "HarfBuzz"
+  ],
+  "name": "HarfBuzz",
+  "artifactVersion": "14.2.1",
+  "website": "https://github.com/opencv/opencv/tree/5.1.0/3rdparty/harfbuzz",
+  "description": "Statically linked into lib/*/libopencv_java5.so by OpenCV 5.1.0.",
+  "developers": [],
+  "tag": "bundled"
+}
