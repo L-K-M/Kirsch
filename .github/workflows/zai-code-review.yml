@@ -52,6 +52,9 @@ jobs:
         # 5 requests. Measure GoodPrompt latency on large full PRs.
         timeout-minutes: 170
         # Pin privileged third-party actions to an immutable commit.
+        # This pin includes v0.0.17 and adds non-streaming initial reviews.
+        # Before upgrading, verify ancestry and review changes to action.yml.
+        # gh api repos/L-K-M/zai-code-review/compare/9a678e2433169a4dbed43cd7970032504bd16a4c...NEW_SHA
         uses: L-K-M/zai-code-review@9a678e2433169a4dbed43cd7970032504bd16a4c
         with:
           ZAI_API_KEY: ${{ env.ZAI_API_KEY }}
