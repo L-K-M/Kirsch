@@ -1,9 +1,11 @@
+import copy
 import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from benchmark.tests import synthetic
 from benchmark.tools.kirsch_benchmark import validate_scan_package
 
 
@@ -237,6 +239,68 @@ class ScanPackageValidatorTest(unittest.TestCase):
             )
             codes = {issue.code for issue in validate_scan_package(path)}
             self.assertIn("ACQUISITION_REQUIRED", codes)
+
+
+def _put(container, key, value):
+    container[key] = value
+
+
+class ScanPackageFieldTest(unittest.TestCase):
+    """Changes one field of a valid synthetic scan and names the issue it must raise."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.manifests = synthetic.export(Path(temporary.name))
+
+    def codes(self, case: str, change) -> set[str]:
+        path, manifest = self.manifests[case]
+        broken = copy.deepcopy(manifest)
+        change(broken)
+        path.write_text(json.dumps(broken), encoding="utf-8")
+        return {issue.code for issue in validate_scan_package(path)}
+
+    def test_arrays_and_objects_in_place_of_names_are_reported(self) -> None:
+        # A hand-edited manifest can hold any JSON value where a name belongs.
+        for value in ([], {}):
+            for field, change, code in (
+                ("state", lambda scan: _put(scan, "state", value), "SCAN_STATE"),
+                ("kind", lambda scan: _put(scan["derivatives"][0], "kind", value), "DERIVATIVE_KIND"),
+                (
+                    "authority", lambda scan: _put(scan["archival_scale"], "authority", value),
+                    "SCALE_AUTHORITY",
+                ),
+            ):
+                with self.subTest(value=value, field=field):
+                    self.assertIn(code, self.codes("scan accepted", change))
+
+    def test_present_but_empty_fields_do_not_pass(self) -> None:
+        # The accepted scan holds the master, then the restoration.
+        derivatives = self.manifests["scan accepted"][1]["derivatives"]
+        self.assertEqual(["acquisition-master", "restored"], [entry["kind"] for entry in derivatives])
+
+        def restored(scan: dict, key: str, value) -> None:
+            scan["derivatives"][1][key] = value
+
+        for case, field, change, code in (
+            ("scan failed", "error", lambda scan: _put(scan, "error", " "), "FAILURE_REASON"),
+            ("scan accepted", "archival_scale",
+             lambda scan: _put(scan, "archival_scale", None), "TYPE_OBJECT"),
+            ("scan accepted", "acquisition_sha256",
+             lambda scan: _put(scan, "acquisition_sha256", None), "INVALID_SHA256"),
+            ("scan accepted", "selected_quad.area_pixels",
+             lambda scan: _put(scan["selected_quad"], "area_pixels", -1), "QUAD_AREA"),
+            ("scan accepted", "restored recipe",
+             lambda scan: restored(scan, "recipe", ""), "EMPTY_TEXT"),
+            ("scan accepted", "restored media_type",
+             lambda scan: restored(scan, "media_type", []), "TYPE_STRING"),
+            ("scan accepted", "restored parent_path",
+             lambda scan: restored(scan, "parent_path", None), "INVALID_PATH"),
+            ("scan review", "archival_scale.target_id",
+             lambda scan: _put(scan["archival_scale"], "target_id", 1), "TYPE_STRING"),
+        ):
+            with self.subTest(case=case, field=field):
+                self.assertIn(code, self.codes(case, change))
 
 
 if __name__ == "__main__":

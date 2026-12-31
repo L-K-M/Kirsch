@@ -13,6 +13,7 @@ import android.view.TextureView
 import android.view.View
 import android.widget.TextView
 import ch.lkmc.kirsch.capture.Camera2BurstController
+import ch.lkmc.kirsch.capture.SweepPolicy
 import ch.lkmc.kirsch.capture.SweepPolicy.Guidance
 import ch.lkmc.kirsch.scan.ScanProcessor
 import ch.lkmc.kirsch.scan.ScanQueue
@@ -103,6 +104,112 @@ class MainActivityTest : InstrumentationTestCase() {
         assertEquals(0, reviewMonitor.hits)
     }
 
+    fun testCameraUnavailableDisablesShutterAndOffersRetry() {
+        onMain {
+            activity.onCameraUnavailable("Camera disconnected")
+            assertFalse((field("shutterButton").get(activity) as View).isEnabled)
+            assertEquals(View.VISIBLE, (field("retryButton").get(activity) as View).visibility)
+            assertEquals("Camera disconnected", (field("statusChip").get(activity) as TextView).text.toString())
+        }
+    }
+
+    fun testRapidSecondShutterTapKeepsTheFirstReservation() {
+        val release = blockCameraHandler()
+        var reserved: Any? = null
+        try {
+            onMain { startScan() }
+            reserved = field("pendingReviewScanId").get(activity)
+            assertNotNull("The first tap must reserve a capture", reserved)
+            assertFalse((field("shutterButton").get(activity) as View).isEnabled)
+            onMain { startScan() }
+            assertEquals("A second tap must not replace the first reservation", reserved, field("pendingReviewScanId").get(activity))
+        } finally {
+            release.countDown()
+            awaitCameraIdle()
+        }
+        onMain {
+            assertEquals("Camera is not ready", (field("statusChip").get(activity) as TextView).text.toString())
+            assertEquals(reserved, field("pendingReviewScanId").get(activity))
+            assertFalse(field("capturing").getBoolean(activity))
+        }
+    }
+
+    private fun startScan() {
+        MainActivity::class.java.getDeclaredMethod("startScan").apply { isAccessible = true }.invoke(activity)
+    }
+
+    fun testDeniedPermissionPersistsMarkerAndShowsRecovery() {
+        val context = instrumentation.targetContext
+        val preferences = MainActivity.preferences(context)
+        val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+        try {
+            preferences.edit().remove(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED).commit()
+            onMain {
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_DENIED),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                val permission = field("permissionView").get(activity) as View
+                assertTrue("A denied camera permission should show the recovery panel", permission.isShown)
+                val persisted = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+                assertTrue("The denial should be remembered for later launches", persisted)
+                assertEquals(
+                    "A cold start with missing permission uses the recovery panel",
+                    CameraPermissionStep.SHOW_RECOVERY,
+                    cameraPermissionStep(granted = false, requestedBefore = persisted),
+                )
+                assertEquals(
+                    "A first request still uses the system prompt",
+                    CameraPermissionStep.REQUEST,
+                    cameraPermissionStep(granted = false, requestedBefore = false),
+                )
+            }
+        } finally {
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, previous)
+                .commit()
+        }
+    }
+
+    fun testGrantingPermissionClearsPersistedMarker() {
+        val context = instrumentation.targetContext
+        val preferences = MainActivity.preferences(context)
+        val previous = preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false)
+        try {
+            preferences.edit().remove(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED).commit()
+            onMain {
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_DENIED),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                assertTrue(preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false))
+                activity.onRequestPermissionsResult(
+                    100,
+                    arrayOf(Manifest.permission.CAMERA),
+                    intArrayOf(PackageManager.PERMISSION_GRANTED),
+                )
+            }
+            instrumentation.waitForIdleSync()
+            onMain {
+                assertFalse(preferences.getBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, false))
+                val permission = field("permissionView").get(activity) as View
+                assertFalse(permission.isShown)
+            }
+        } finally {
+            preferences.edit()
+                .putBoolean(MainActivity.PREF_CAMERA_PERMISSION_REQUESTED, previous)
+                .commit()
+        }
+    }
+
     fun testFailureBeforeTheFirstShotNeverClaimsAPhotoWasKept() {
         val capture = File(directory, "capture.json")
         capture.writeText(JSONObject().put("status", "failed").put("persisted_frame_count", 0).toString())
@@ -111,6 +218,115 @@ class MainActivityTest : InstrumentationTestCase() {
         onMain {
             val status = field("statusChip").get(activity) as TextView
             assertEquals(activity.getString(R.string.no_shots), status.text.toString())
+        }
+    }
+
+    fun testBackgroundScanEventsDoNotReplaceCaptureGuidance() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(1, Guidance.RIGHT)
+            activity.onScanQueued("older-capture")
+            activity.onScanFailed("older-capture", IllegalStateException("insufficient-registration"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.sweep_right), status.text.toString())
+            assertEquals(View.VISIBLE, status.visibility)
+        }
+    }
+
+    fun testFailedScanReportsFailureAndClearsPendingReview() {
+        onMain {
+            field("pendingReviewScanId").set(activity, "failed-capture")
+            activity.onScanFailed("failed-capture", IllegalStateException("verification failed"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(activity.getString(R.string.scan_failed, "verification failed"), status.text.toString())
+            assertNull(field("pendingReviewScanId").get(activity))
+        }
+    }
+
+    fun testFailedCaptureClearsItsPendingReview() {
+        val capture = File(directory, "capture.json")
+        capture.writeText(
+            JSONObject().put("capture_id", "capture-bad").put("status", "failed")
+                .put("persisted_frame_count", 0).toString(),
+        )
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-bad")
+            activity.onCaptureFinished(capture.absolutePath)
+            assertNull(field("pendingReviewScanId").get(activity))
+        }
+    }
+
+    fun testOverlappingCancelledCapturesAreBothIgnored() {
+        val first = File(File(directory, "capture-first").apply { mkdirs() }, "capture.json")
+        val second = File(File(directory, "capture-second").apply { mkdirs() }, "capture.json")
+        listOf("capture-first" to first, "capture-second" to second).forEach { (id, file) ->
+            file.writeText(
+                JSONObject().put("capture_id", id).put("status", "failed")
+                    .put("persisted_frame_count", 2).toString(),
+            )
+        }
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-first")
+            (field("finishButton").get(activity) as TextView).performClick()
+        }
+        awaitCameraIdle()
+        onMain {
+            field("pendingReviewScanId").set(activity, "capture-second")
+            (field("finishButton").get(activity) as TextView).performClick()
+        }
+        awaitCameraIdle()
+        onMain { activity.onStatus("later marker") }
+        instrumentation.waitForIdleSync()
+        onMain {
+            activity.onCaptureFinished(first.absolutePath)
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals(
+                "An earlier cancelled capture must not overwrite later status",
+                "later marker",
+                status.text.toString(),
+            )
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            activity.onCaptureFinished(second.absolutePath)
+            val status = field("statusChip").get(activity) as TextView
+            assertEquals("Cancelled captures stay silent", "later marker", status.text.toString())
+        }
+    }
+
+    fun testSweepOverlayDescribesCountAndDirectionChanges() {
+        onMain {
+            activity.onBusyChanged(true)
+            activity.onSweepProgress(1, Guidance.RIGHT)
+            val overlay = field("overlay").get(activity) as SweepOverlayView
+            val right = overlay.contentDescription.toString()
+            assertEquals(
+                activity.getString(
+                    R.string.sweep_progress_description,
+                    1,
+                    SweepPolicy.SHOT_COUNT,
+                    activity.getString(R.string.sweep_right),
+                ),
+                right,
+            )
+            activity.onSweepProgress(1, Guidance.LEFT)
+            val left = overlay.contentDescription.toString()
+            assertEquals(
+                activity.getString(
+                    R.string.sweep_progress_description,
+                    1,
+                    SweepPolicy.SHOT_COUNT,
+                    activity.getString(R.string.sweep_left),
+                ),
+                left,
+            )
+            assertTrue("Changing direction must change the spoken description", left != right)
         }
     }
 

@@ -21,6 +21,16 @@ object CaptureFrameLoader {
     /** Views loaded up front. Each is a full-resolution native image, so this bounds memory. */
     private const val MAXIMUM_LOADED_VIEWS = 5
 
+    /** Rows copied per read while decoding I420, about 256 KB at 4000 px wide. */
+    private const val I420_CHUNK_ROWS = 64
+
+    internal fun expectedI420Bytes(width: Int, height: Int): Long {
+        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
+        val pixels = width.toLong() * height
+        require(pixels <= Int.MAX_VALUE / 3) { "I420 image dimensions exceed decoder limits" }
+        return pixels * 3 / 2
+    }
+
     /**
      * A verified acquisition whose frames are decoded on demand, so processing
      * can try further views without holding every frame in native memory.
@@ -82,25 +92,36 @@ object CaptureFrameLoader {
             val frameIndex = frameIndices[position]
             val files = record.getJSONArray("files")
             var payload: File? = null
+            var payloadRecord: JSONObject? = null
             var role: String? = null
             var metadata: File? = null
             for (index in 0 until files.length()) {
                 val file = files.getJSONObject(index)
                 val resolved = resolveAsset(directory, file.getString("path"))
-                verifyFile(resolved, file)
-                when (file.getString("role")) {
+                val fileRole = file.getString("role")
+                when (fileRole) {
                     "i420", "dng", "raw-sensor" -> {
+                        // The last payload record is the one decoded; verify any
+                        // earlier ones so every listed asset is still checked.
+                        payloadRecord?.let { verifyFile(requireNotNull(payload), it) }
                         payload = resolved
-                        role = file.getString("role")
+                        payloadRecord = file
+                        role = fileRole
                     }
-                    "capture-metadata" -> metadata = resolved
+                    "capture-metadata" -> {
+                        verifyFile(resolved, file)
+                        metadata = resolved
+                    }
+                    else -> verifyFile(resolved, file)
                 }
             }
             val meta = metadata?.let { JSONObject(it.readText()) }
             val source = requireNotNull(payload) { "Frame $frameIndex has no payload" }
+            val sourceRecord = requireNotNull(payloadRecord)
             val image = if (role == "i420") {
-                loadI420(source, record.getInt("width"), record.getInt("height"))
+                loadI420(source, sourceRecord, record.getInt("width"), record.getInt("height"))
             } else {
+                verifyFile(source, sourceRecord)
                 Mat()
             }
             require(!image.empty()) { "Unable to decode ${source.name}; the acquisition is retained" }
@@ -159,21 +180,53 @@ object CaptureFrameLoader {
     fun load(captureDirectory: File): Pair<JSONObject, List<LoadedFrame>> =
         open(captureDirectory).let { capture -> capture.manifest to capture.loadSelected() }
 
-    private fun loadI420(file: File, width: Int, height: Int): Mat {
-        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
-        val pixels = width.toLong() * height
-        require(pixels <= Int.MAX_VALUE / 3) { "I420 image dimensions exceed decoder limits" }
-        val bytes = file.readBytes()
-        require(bytes.size.toLong() == pixels * 3 / 2) { "Invalid I420 byte count for ${file.name}" }
-        val yuv = Mat(height * 3 / 2, width, CvType.CV_8UC1)
-        yuv.put(0, 0, bytes)
-        val bgr = Mat()
+    /**
+     * Reads [file] once: validates its byte count against the declared dimensions
+     * before allocating, fills the native I420 Mat in row bands while hashing,
+     * and decodes only after the recorded SHA-256 matches. The previous version
+     * read the whole payload through SHA-256, then copied it again into a heap
+     * ByteArray before checking its size.
+     */
+    private fun loadI420(file: File, record: JSONObject, width: Int, height: Int): Mat {
+        require(file.isFile) { "Missing acquisition asset: ${record.getString("path")}" }
+        val expectedBytes = expectedI420Bytes(width, height)
+        require(file.length() == record.getLong("bytes")) {
+            "Acquisition asset size mismatch: ${record.getString("path")}"
+        }
+        require(file.length() == expectedBytes) { "Invalid I420 byte count for ${file.name}" }
+        val rows = height * 3 / 2
+        val yuv = Mat(rows, width, CvType.CV_8UC1)
+        val digest = MessageDigest.getInstance("SHA-256")
         try {
-            Imgproc.cvtColor(yuv, bgr, Imgproc.COLOR_YUV2BGR_I420)
-            return bgr
-        } catch (error: Throwable) {
-            bgr.release()
-            throw error
+            file.inputStream().use { input ->
+                var row = 0
+                while (row < rows) {
+                    val chunkRows = minOf(I420_CHUNK_ROWS, rows - row)
+                    val chunk = ByteArray(chunkRows * width)
+                    var offset = 0
+                    while (offset < chunk.size) {
+                        val count = input.read(chunk, offset, chunk.size - offset)
+                        require(count >= 0) { "Invalid I420 byte count for ${file.name}" }
+                        offset += count
+                    }
+                    digest.update(chunk)
+                    yuv.put(row, 0, chunk)
+                    row += chunkRows
+                }
+                require(input.read() < 0) { "Invalid I420 byte count for ${file.name}" }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            require(hash == record.getString("sha256")) {
+                "Acquisition asset hash mismatch: ${record.getString("path")}"
+            }
+            val bgr = Mat()
+            try {
+                Imgproc.cvtColor(yuv, bgr, Imgproc.COLOR_YUV2BGR_I420)
+                return bgr
+            } catch (error: Throwable) {
+                bgr.release()
+                throw error
+            }
         } finally {
             yuv.release()
         }

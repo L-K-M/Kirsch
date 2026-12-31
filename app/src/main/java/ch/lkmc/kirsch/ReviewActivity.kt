@@ -2,10 +2,12 @@ package ch.lkmc.kirsch
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -14,21 +16,30 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import ch.lkmc.kirsch.archival.ArchivalMetadataStore
 import ch.lkmc.kirsch.archival.ScaleAuthority
+import ch.lkmc.kirsch.archival.ScaleFormat
+import ch.lkmc.kirsch.archival.ScaleMeasurement
+import ch.lkmc.kirsch.derivative.DerivativeChain
+import ch.lkmc.kirsch.derivative.DerivativeNode
 import ch.lkmc.kirsch.derivative.DerivativeStore
 import ch.lkmc.kirsch.derivative.DerivativeStore.Rotation
 import ch.lkmc.kirsch.derivative.RestorationRecipe
 import ch.lkmc.kirsch.scan.CaptureAdvice
 import ch.lkmc.kirsch.scan.ScanGalleryExporter
 import ch.lkmc.kirsch.scan.ScanManifestStore
+import ch.lkmc.kirsch.scan.ScanShareExporter
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import kotlin.math.abs
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.opencv.core.Point
 
@@ -37,6 +48,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var cornerEditor: CornerEditorView
     private lateinit var scanPreview: ScanPreviewView
     private lateinit var previewDetails: TextView
+    private lateinit var scaleSummary: TextView
     private lateinit var qualityAdvisory: TextView
     private lateinit var status: TextView
     private lateinit var activeOutput: TextView
@@ -54,7 +66,15 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     private lateinit var saveNote: TextView
     private lateinit var progress: ProgressBar
     private lateinit var retry: Button
+    private lateinit var shareButton: ImageButton
+    private var sharing = false
+    private var shareToken = 0
     private var correcting = false
+
+    /** Staging hook so tests can observe a delayed share without a real share target. */
+    internal var shareStager: (File, String) -> ScanShareExporter.Staged = { manifest, path ->
+        ScanShareExporter(applicationContext).stage(manifest, path)
+    }
     private var loaded = false
     private var failed = false
     private val editingControls = mutableListOf<View>()
@@ -137,6 +157,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val restoredLabel: String?,
         val outputLabel: String,
         val advisory: String,
+        val scaleLabel: String?,
         val rotation: Int,
     )
 
@@ -173,6 +194,8 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         scanPreview.setImage(scan.previewBitmap)
                         displayedPath = scan.outputPath
                         previewDetails.text = getString(R.string.review_preview_dimensions, scan.pixelWidth, scan.pixelHeight)
+                        scaleSummary.text = scan.scaleLabel.orEmpty()
+                        scaleSummary.show(scan.scaleLabel != null)
                         qualityAdvisory.text = scan.advisory
                         appliedPoints = scan.points
                         cornerEditor.setNormalizedPoints(pointsOverride ?: scan.points)
@@ -194,8 +217,12 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                     },
                     onFailure = {
                         failed = true
+                        scanPreview.releaseImage()
+                        cornerEditor.releaseImage()
+                        scaleSummary.text = ""
+                        scaleSummary.show(false)
                         setBusy(false)
-                        val failure = getString(R.string.review_load_failed, it.message ?: it.javaClass.simpleName)
+                        val failure = getString(R.string.review_load_failed, loadFailureDetail(it))
                         status.text = if (statusOverride == null) failure else "$statusOverride\n$failure"
                     },
                 )
@@ -204,42 +231,79 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }, "kirsch-scan-load").start()
     }
 
+    private fun loadFailureDetail(error: Throwable): String = when (ReviewLoadErrors.classify(error)) {
+        ReviewLoadFailure.MISSING_FILE -> getString(R.string.review_load_missing_file)
+        ReviewLoadFailure.DAMAGED_DATA -> getString(R.string.review_load_damaged_data)
+        ReviewLoadFailure.UNREADABLE_IMAGE -> getString(R.string.review_load_unreadable_image)
+        ReviewLoadFailure.UNREADABLE_FILE -> getString(R.string.review_load_unreadable_file)
+        ReviewLoadFailure.INVALID_CORNERS -> getString(R.string.review_load_invalid_corners)
+        ReviewLoadFailure.OUT_OF_MEMORY -> getString(R.string.review_load_out_of_memory)
+        ReviewLoadFailure.UNKNOWN -> getString(R.string.review_load_unknown)
+    }
+
     private fun readScan(): LoadedScan {
+        try {
+            return readScanFiles()
+        } catch (error: ReviewLoadException) {
+            throw error
+        } catch (error: OutOfMemoryError) {
+            throw ReviewLoadException(ReviewLoadFailure.OUT_OF_MEMORY, error)
+        } catch (error: FileNotFoundException) {
+            throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE, error)
+        } catch (error: IOException) {
+            throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_FILE, error)
+        } catch (error: JSONException) {
+            throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA, error)
+        } catch (error: IllegalArgumentException) {
+            throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA, error)
+        }
+    }
+
+    private fun readScanFiles(): LoadedScan {
         val manifest = ScanManifestStore.read(manifestFile)
-        val root = requireNotNull(manifestFile.parentFile)
-        val working = File(root, manifest.getString("working_image_path"))
+        val root = manifestFile.parentFile ?: throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
+        val workingRelative = manifest.optString("working_image_path").takeIf(String::isNotBlank)
+            ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
+        val working = File(root, workingRelative)
+        if (!working.isFile) throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize(working, 1800) }
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(working.absolutePath, options))
+        val bitmap = BitmapFactory.decodeFile(working.absolutePath, options)
+            ?: throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
         var previewBitmap: Bitmap? = null
         try {
             val accepted = manifest.optString("state") == "accepted"
             val extensions = manifest.optJSONObject("extensions")
-            val outputPath = if (accepted) {
+            val manifestPreview = manifest.optString("preview_path").takeIf(String::isNotBlank)
+            val outputPath = (if (accepted) {
                 extensions?.optString("gallery_source_path")?.takeIf(String::isNotBlank)
-                    ?: manifest.getString("preview_path")
             } else {
-                manifest.getString("preview_path")
-            }
+                null
+            }) ?: manifestPreview ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
             val output = File(root, outputPath)
+            if (!output.isFile) throw ReviewLoadException(ReviewLoadFailure.MISSING_FILE)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(output.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
+            }
             val previewOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize(output, 3000) }
-            val decodedPreview = requireNotNull(BitmapFactory.decodeFile(output.absolutePath, previewOptions)) {
-                "Unable to load the finished scan"
-            }
+            val decodedPreview = BitmapFactory.decodeFile(output.absolutePath, previewOptions)
+                ?: throw ReviewLoadException(ReviewLoadFailure.UNREADABLE_IMAGE)
             previewBitmap = decodedPreview
-            val quadRecord = if (manifest.has("manual_quad")) {
-                manifest.getJSONObject("manual_quad")
-            } else {
-                manifest.getJSONObject("selected_quad")
-            }
-            val selected = quadRecord.getJSONArray("normalized_points")
+            val quadRecord = manifest.optJSONObject(if (manifest.has("manual_quad")) "manual_quad" else "selected_quad")
+                ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
+            val selected = quadRecord.optJSONArray("normalized_points")
+                ?: throw ReviewLoadException(ReviewLoadFailure.DAMAGED_DATA)
             val points = (0 until selected.length()).map { index ->
-                val point = selected.getJSONArray(index)
-                Point(point.getDouble(0), point.getDouble(1))
+                val point = selected.optJSONArray(index)
+                    ?: throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
+                if (point.length() < 2) throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
+                Point(point.optDouble(0, Double.NaN), point.optDouble(1, Double.NaN))
             }
-            require(points.size == 4 && points.all { it.x.isFinite() && it.y.isFinite() && it.x in 0.0..1.0 && it.y in 0.0..1.0 }) {
-                "The saved print corners are invalid"
+            if (points.size != 4 || points.any {
+                    !it.x.isFinite() || !it.y.isFinite() || it.x !in 0.0..1.0 || it.y !in 0.0..1.0
+                }) {
+                throw ReviewLoadException(ReviewLoadFailure.INVALID_CORNERS)
             }
             val exported = manifest.optJSONObject("extensions")?.has("gallery_uri") == true
             val restoredLabel = activeRecipe(manifest, outputPath)
@@ -278,6 +342,7 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
                         }))
                     }
                 }.joinToString("\n\n"),
+                archivalScaleLabel(manifest),
                 manifest.optInt("output_rotation_quarter_turns"),
             )
         } catch (error: Throwable) {
@@ -287,17 +352,40 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         }
     }
 
-    /** The recipe label of the active output, or null when it is unrestored. */
+    private fun archivalScaleLabel(manifest: JSONObject): String? {
+        val scale = manifest.optJSONObject("archival_scale") ?: return null
+        if (ScaleAuthority.fromManifestValue(scale.optString("authority")) == null) return null
+        val width = scale.optDouble("physical_width_mm", Double.NaN)
+        val height = scale.optDouble("physical_height_mm", Double.NaN)
+        val ppiX = scale.optDouble("sampling_frequency_ppi_x", Double.NaN)
+        val ppiY = scale.optDouble("sampling_frequency_ppi_y", Double.NaN)
+        if (!width.isFinite() || width <= 0 || !height.isFinite() || height <= 0) return null
+        if (!ppiX.isFinite() || ppiX <= 0 || !ppiY.isFinite() || ppiY <= 0) return null
+        return getString(
+            R.string.review_scale_summary,
+            ScaleFormat.millimetres(width),
+            ScaleFormat.millimetres(height),
+            ScaleFormat.ppi(ppiX, ppiY),
+        )
+    }
+
+    /** The restoration chain label of the active output, or null when it is unrestored. */
     private fun activeRecipe(manifest: JSONObject, preview: String): String? {
         val derivatives = manifest.optJSONArray("derivatives") ?: return null
-        for (index in derivatives.length() - 1 downTo 0) {
-            val entry = derivatives.optJSONObject(index) ?: continue
-            if (entry.optString("path") != preview) continue
-            if (entry.optString("kind") != "restored") return null
-            val recipe = entry.optString("recipe")
-            return restorationLabel(recipe)
+        val nodes = (0 until derivatives.length()).mapNotNull { index ->
+            val entry = derivatives.optJSONObject(index) ?: return@mapNotNull null
+            val path = entry.optString("path")
+            if (path.isBlank()) return@mapNotNull null
+            DerivativeNode(
+                path,
+                entry.optString("kind"),
+                entry.optString("recipe"),
+                entry.optString("parent_path").takeIf(String::isNotBlank),
+            )
         }
-        return null
+        val recipes = DerivativeChain.restorationRecipes(nodes, preview)
+        if (recipes.isEmpty()) return null
+        return recipes.map(::restorationLabel).distinct().joinToString(" · ")
     }
 
     private fun activeOutputLabel(manifest: JSONObject, preview: String, restoredLabel: String?): String {
@@ -343,6 +431,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             }
         }
         content.append(metadata, 10)
+        scaleSummary = label(Type.NOTE).apply {
+            setCompoundDrawablesRelative(symbol(R.drawable.ic_ruler, R.color.muted, 18), null, null, null)
+            compoundDrawablePadding = dp(8)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            show(false)
+        }
+        content.append(scaleSummary, 8)
         content.append(retry, 16)
         qualityAdvisory = label(Type.NOTE, color = R.color.accent).apply {
             setPadding(dp(14), dp(12), dp(14), dp(12))
@@ -395,6 +490,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         tools.append(revertButton, 8)
         content.append(tools, 12)
         zoomHelp = label(Type.NOTE, getString(R.string.review_preview_help)).apply { gravity = Gravity.CENTER }
+        scanPreview.onZoomChanged = { zoom ->
+            zoomHelp.text = if (zoom <= 1f) {
+                getString(R.string.review_preview_help)
+            } else {
+                getString(R.string.review_preview_help_zoomed, zoom)
+            }
+        }
         content.append(zoomHelp, 8)
 
         cornerEditor = CornerEditorView(this).apply {
@@ -451,7 +553,15 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate = true }
         val root = column()
         heading = label(Type.TITLE, getString(R.string.review_title))
-        root.append(readingWidth(topBar(R.string.review_title, heading) { leaveEditor() }))
+        shareButton = ImageButton(this).apply {
+            setImageDrawable(symbol(R.drawable.ic_share))
+            background = pressable(android.R.color.transparent, 24)
+            contentDescription = getString(R.string.share_scan)
+            setOnClickListener { shareScan() }
+        }
+        val bar = topBar(R.string.review_title, heading) { leaveEditor() }
+        bar.addView(shareButton, dp(48), dp(48))
+        root.append(readingWidth(bar))
         root.addView(progress, ViewGroup.LayoutParams.MATCH_PARENT, dp(4))
         root.fill(scroll)
         root.append(readingWidth(footer))
@@ -532,10 +642,11 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
     }
 
     private fun runTask(message: String, draftPolicy: DraftPolicy = DraftPolicy.PRESERVE, operation: () -> File) {
-        if (operationInProgress || !editable || failed) return
+        if (operationInProgress || sharing || !editable || failed) return
         val draft = cornerEditor.normalizedPoints()
         status.text = message
         setBusy(true)
+        scroll.scrollTo(0, 0)
         ReviewOperations.start(
             manifestFile, message, draft,
             if (draftPolicy == DraftPolicy.RESET) ReviewOperations.DraftPolicy.RESET else ReviewOperations.DraftPolicy.PRESERVE,
@@ -548,13 +659,14 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             ?: if (Rotation.entries.any { it.recipe == recipe }) getString(R.string.rotated_copy) else recipe
 
     private fun saveScan() {
-        if (operationInProgress || !editable || failed || correcting || hasUnappliedCorners()) return
+        if (operationInProgress || sharing || !editable || failed || correcting || hasUnappliedCorners()) return
         // Pin the immutable JPEG that was decoded for this preview. A later
         // manifest read could pick up another review window's edit.
         val path = displayedPath
         val message = getString(R.string.saving_scan)
         status.text = message
         setBusy(true)
+        scroll.scrollTo(0, 0)
         val scanManifest = manifestFile
         val exporter = ScanGalleryExporter(applicationContext)
         ReviewOperations.start(
@@ -563,7 +675,72 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         ) { exporter.save(scanManifest, path) }
     }
 
+    private fun shareScan() {
+        if (sharing || operationInProgress || failed || !loaded || correcting) return
+        val path = displayedPath
+        val scanManifest = manifestFile
+        val generation = ++shareToken
+        val loadAtStart = loadGeneration
+        sharing = true
+        setBusy(operationInProgress)
+        status.text = getString(R.string.preparing_share)
+        Thread({
+            val result = runCatching { shareStager(scanManifest, path) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    result.getOrNull()?.file?.delete()
+                    return@runOnUiThread
+                }
+                if (generation != shareToken || loadAtStart != loadGeneration) {
+                    result.getOrNull()?.file?.delete()
+                    sharing = false
+                    setBusy(operationInProgress)
+                    return@runOnUiThread
+                }
+                sharing = false
+                setBusy(operationInProgress)
+                result.fold(
+                    onSuccess = { staged ->
+                        status.text = readyStatus
+                        launchShare(staged.uri)
+                    },
+                    onFailure = { error ->
+                        status.text = shareFailureMessage(error)
+                    },
+                )
+            }
+        }, "kirsch-share-export").start()
+    }
+
+    private fun shareFailureMessage(error: Throwable): String {
+        val message = error.message?.trim().orEmpty()
+        val safe = message.isNotEmpty() && !message.contains('/') && !message.contains('\\')
+        return if (safe) getString(R.string.share_failed, message) else getString(R.string.share_failed_generic)
+    }
+
+    private fun launchShare(uri: Uri) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(getString(R.string.share_scan), uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, getString(R.string.share_scan_title)).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(chooser) }.onFailure { error ->
+            status.text = shareFailureMessage(error)
+        }
+    }
+
     private fun showArchivalScaleDialog() {
+        createArchivalScaleDialog()
+    }
+
+    internal fun createArchivalScaleDialog(): AlertDialog {
+        val existing = runCatching {
+            ScanManifestStore.read(manifestFile).optJSONObject("archival_scale")
+        }.getOrNull()
         val form = column().apply { setPadding(dp(20), dp(8), dp(20), dp(12)) }
         form.append(label(Type.NOTE, getString(R.string.review_scale_caption)))
         fun dimension(title: Int) = field().apply {
@@ -584,6 +761,16 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             show(false)
         }
         form.append(targetRow)
+        if (existing != null) {
+            val existingWidth = existing.optDouble("physical_width_mm", Double.NaN)
+            if (existingWidth.isFinite() && existingWidth > 0) width.setText(ScaleFormat.millimetres(existingWidth))
+            val existingHeight = existing.optDouble("physical_height_mm", Double.NaN)
+            if (existingHeight.isFinite() && existingHeight > 0) height.setText(ScaleFormat.millimetres(existingHeight))
+            val coplanar = existing.optString("authority") == ScaleAuthority.COPLANAR_TARGET.manifestValue
+            authority.isChecked = coplanar
+            targetRow.show(coplanar)
+            target.setText(existing.optString("target_id"))
+        }
         authority.setOnCheckedChangeListener { _, checked -> targetRow.show(checked) }
         val failure = label(Type.NOTE, color = R.color.problem).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -593,9 +780,16 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.archival_scale)
             .setView(ScrollView(this).apply { addView(form) })
-            .setPositiveButton(R.string.record_scale, null)
+            .setPositiveButton(if (existing != null) R.string.update_scale else R.string.record_scale, null)
+            .setNeutralButton(R.string.remove_scale, null)
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).show(existing != null)
+        if (existing != null) {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                confirmRemoveScale(dialog, failure)
+            }
+        }
         fun EditText.millimetres(): Double? {
             val value = text.toString().trim().replace(',', '.').toDoubleOrNull()
             if (value != null && value.isFinite() && value > 0) return value
@@ -614,17 +808,53 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             }
             val source = if (id == null) ScaleAuthority.CONFIRMED_DIMENSIONS else ScaleAuthority.COPLANAR_TARGET
             runCatching { ArchivalMetadataStore.record(manifestFile, w, h, source, id) }.fold(
-                onSuccess = {
+                onSuccess = { measurement ->
                     dialog.dismiss()
-                    status.text = getString(R.string.scale_recorded, it.ppiX, it.ppiY)
+                    status.text = getString(R.string.scale_recorded, measurement.ppiX, measurement.ppiY)
+                    updateScaleSummary(measurement)
                     scroll.scrollTo(0, 0)
                 },
-                onFailure = {
+                onFailure = { error ->
                     failure.show(true)
-                    failure.text = getString(R.string.processing_failed, it.message ?: getString(R.string.invalid_dimensions))
+                    failure.text = getString(R.string.processing_failed, error.message ?: getString(R.string.invalid_dimensions))
                 },
             )
         }
+        return dialog
+    }
+
+    private fun updateScaleSummary(measurement: ScaleMeasurement?) {
+        scaleSummary.text = measurement?.let {
+            getString(
+                R.string.review_scale_summary,
+                ScaleFormat.millimetres(it.physicalWidthMm),
+                ScaleFormat.millimetres(it.physicalHeightMm),
+                ScaleFormat.ppi(it.ppiX, it.ppiY),
+            )
+        }.orEmpty()
+        scaleSummary.show(measurement != null)
+    }
+
+    private fun confirmRemoveScale(formDialog: AlertDialog, failure: TextView) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.remove_scale_title)
+            .setMessage(R.string.remove_scale_message)
+            .setPositiveButton(R.string.remove_scale) { _, _ ->
+                runCatching { ArchivalMetadataStore.clear(manifestFile) }.fold(
+                    onSuccess = {
+                        formDialog.dismiss()
+                        updateScaleSummary(null)
+                        status.text = getString(R.string.scale_removed)
+                        scroll.scrollTo(0, 0)
+                    },
+                    onFailure = { error ->
+                        failure.show(true)
+                        failure.text = getString(R.string.processing_failed, error.message ?: getString(R.string.invalid_dimensions))
+                    },
+                )
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun sampleSize(file: File, maximumDimension: Int): Int {
@@ -637,12 +867,13 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
 
     private fun setBusy(busy: Boolean) {
         operationInProgress = busy
+        val working = busy || sharing
         val ready = loaded && !failed
         val canEdit = ready && editable
         val draft = hasUnappliedCorners()
         val editing = canEdit && correcting
-        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
-        retry.isEnabled = failed && !busy
+        progress.visibility = if (working) View.VISIBLE else View.INVISIBLE
+        retry.isEnabled = failed && !working
         retry.show(failed)
         scanPreview.show(ready && !editing)
         previewDetails.show(ready && !editing)
@@ -659,20 +890,23 @@ class ReviewActivity : Activity(), ReviewOperations.Listener {
             if (heading.text != title) heading.text = title
         }
         revertButton.show(canEdit && restoredActive)
+        shareButton.show(ready && !editing)
+        shareButton.isEnabled = !working && ready && !editing
+        shareButton.alpha = if (shareButton.isEnabled) 1f else 0.4f
         saveButton.show(canEdit && !editing)
         editingControls.forEach {
-            it.isEnabled = !busy && canEdit
-            it.alpha = if (busy) 0.55f else 1f
+            it.isEnabled = !working && canEdit
+            it.alpha = if (working) 0.55f else 1f
         }
         status.setTextColor(getColor(when {
             failed -> R.color.problem
             ready && !editable -> R.color.success
             else -> R.color.muted
         }))
-        cornerEditor.isEnabled = !busy && canEdit
-        revertButton.isEnabled = !busy && canEdit && restoredActive
-        saveButton.isEnabled = !busy && canEdit && !draft && !editing
-        rotateButtons.forEach { it.isEnabled = !busy && canEdit && !draft }
+        cornerEditor.isEnabled = !working && canEdit
+        revertButton.isEnabled = !working && canEdit && restoredActive
+        saveButton.isEnabled = !working && canEdit && !draft && !editing
+        rotateButtons.forEach { it.isEnabled = !working && canEdit && !draft }
     }
 
     private fun hasUnappliedCorners(): Boolean {

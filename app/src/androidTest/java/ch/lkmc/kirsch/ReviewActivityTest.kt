@@ -14,6 +14,7 @@ import android.test.InstrumentationTestCase
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowInsets
 import android.widget.Button
@@ -185,6 +186,172 @@ class ReviewActivityTest : InstrumentationTestCase() {
             render.recycle()
         }
     }
+
+    fun testCornerEditorSupportsKeyboardAndAccessibilityMovement() {
+        openScan(createScan("review"))
+        editCorners()
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val editor = requireNotNull(findView(requireNotNull(activity).window.decorView, CornerEditorView::class.java))
+            assertTrue(editor.isFocusable)
+            assertTrue(editor.defaultFocusHighlightEnabled)
+            assertTrue(editor.requestFocus())
+            assertTrue(editor.isFocused)
+
+            val initialBitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+            initialBitmap.eraseColor(Color.BLUE)
+            editor.setImage(initialBitmap, 0)
+            editor.setNormalizedPoints(listOf(
+                Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
+            ))
+            val info = requireNotNull(editor.createAccessibilityNodeInfo())
+            val actionIds = info.actionList.map { it.id }.toSet()
+            assertTrue(actionIds.containsAll(setOf(
+                R.id.corner_edit_next,
+                R.id.corner_edit_previous,
+                R.id.corner_edit_left,
+                R.id.corner_edit_right,
+                R.id.corner_edit_up,
+                R.id.corner_edit_down,
+            )))
+
+            assertTrue(editor.performAccessibilityAction(R.id.corner_edit_next, null))
+            assertTrue(editor.stateDescription.toString().startsWith("Corner 2:"))
+            assertTrue(editor.performAccessibilityAction(R.id.corner_edit_previous, null))
+            assertTrue(editor.stateDescription.toString().startsWith("Corner 1:"))
+
+            val rightVectors = listOf(1.0 to 0.0, 0.0 to -1.0, -1.0 to 0.0, 0.0 to 1.0)
+            val downVectors = listOf(0.0 to 1.0, 1.0 to 0.0, 0.0 to -1.0, -1.0 to 0.0)
+            val rightEdgePoints = listOf(1.0 to 0.5, 0.5 to 0.0, 0.0 to 0.5, 0.5 to 1.0)
+            val bottomEdgePoints = listOf(0.5 to 1.0, 1.0 to 0.5, 0.5 to 0.0, 0.0 to 0.5)
+            val time = SystemClock.uptimeMillis()
+            for (turns in 0..3) {
+                val bitmap = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.BLUE)
+                editor.setImage(bitmap, turns)
+                editor.setNormalizedPoints(listOf(
+                    Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
+                ))
+
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                val rightStep = editor.normalizedPoints().first()
+                assertEquals(0.5 + rightVectors[turns].first * CornerAdjustment.STEP, rightStep.x, 0.00001)
+                assertEquals(0.5 + rightVectors[turns].second * CornerAdjustment.STEP, rightStep.y, 0.00001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.5, 50.0), editor.stateDescription)
+
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                assertEquals(context.getString(R.string.corner_position, 1, 51.0, 50.0), editor.stateDescription)
+
+                editor.setNormalizedPoints(listOf(
+                    Point(0.5, 0.5), Point(0.8, 0.8), Point(0.2, 0.8), Point(0.2, 0.2),
+                ))
+                val downKey = KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0)
+                assertTrue(editor.onKeyDown(KeyEvent.KEYCODE_DPAD_DOWN, downKey))
+                val downStep = editor.normalizedPoints().first()
+                assertEquals(0.5 + downVectors[turns].first * CornerAdjustment.STEP, downStep.x, 0.00001)
+                assertEquals(0.5 + downVectors[turns].second * CornerAdjustment.STEP, downStep.y, 0.00001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.0, 50.5), editor.stateDescription)
+
+                val (edgeX, edgeY) = rightEdgePoints[turns]
+                editor.setNormalizedPoints(listOf(
+                    Point(edgeX, edgeY), Point(0.1, 0.1), Point(0.9, 0.1), Point(0.9, 0.9),
+                ))
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_right, null))
+                val clampedRight = editor.normalizedPoints().first()
+                assertEquals(edgeX, clampedRight.x, 0.000001)
+                assertEquals(edgeY, clampedRight.y, 0.000001)
+                assertEquals(context.getString(R.string.corner_position, 1, 100.0, 50.0), editor.stateDescription)
+
+                val (bottomX, bottomY) = bottomEdgePoints[turns]
+                editor.setNormalizedPoints(listOf(
+                    Point(bottomX, bottomY), Point(0.1, 0.1), Point(0.9, 0.1), Point(0.9, 0.9),
+                ))
+                assertTrue(editor.performAccessibilityAction(R.id.corner_edit_down, null))
+                val clampedDown = editor.normalizedPoints().first()
+                assertEquals(bottomX, clampedDown.x, 0.000001)
+                assertEquals(bottomY, clampedDown.y, 0.000001)
+                assertEquals(context.getString(R.string.corner_position, 1, 50.0, 100.0), editor.stateDescription)
+            }
+
+            editor.releaseImage()
+            val touch = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            assertFalse(editor.onTouchEvent(touch))
+            touch.recycle()
+        }
+    }
+
+    fun testMissingScanFileShowsFriendlyFailureWithoutAPath() {
+        val manifest = createScan("review")
+        File(directory, "working.jpg").delete()
+        activity = instrumentation.startActivitySync(
+            ReviewActivity.intent(instrumentation.targetContext, manifest).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        val context = instrumentation.targetContext
+        val expected = context.getString(R.string.review_load_failed, context.getString(R.string.review_load_missing_file))
+        val deadline = System.nanoTime() + 10_000_000_000L
+        var message = ""
+        while (message.isEmpty() && System.nanoTime() < deadline) {
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                val root = activity?.window?.decorView ?: return@runOnMainSync
+                message = descendants(root).filterIsInstance<TextView>()
+                    .map { it.text.toString() }
+                    .firstOrNull { it.contains(context.getString(R.string.review_load_failed, "")) } ?: ""
+            }
+            if (message.isEmpty()) Thread.sleep(50)
+        }
+        assertEquals(expected, message)
+        assertFalse("Failure must not expose a storage path", message.contains(directory.absolutePath))
+        assertFalse(message.contains("Required value was null"))
+        instrumentation.runOnMainSync {
+            val root = requireNotNull(activity).window.decorView
+            val retry = descendants(root).filterIsInstance<Button>()
+                .single { it.text == context.getString(R.string.retry) }
+            assertTrue(retry.isShown)
+            assertTrue(retry.isEnabled)
+        }
+    }
+
+    fun testStartingAnOperationScrollsToTheRunningStatus() {
+        openScan(createScan("review"))
+        instrumentation.runOnMainSync {
+            val current = requireNotNull(activity)
+            val density = current.resources.displayMetrics.density
+            current.window.setLayout((320 * density).toInt(), (640 * density).toInt())
+        }
+        instrumentation.waitForIdleSync()
+        var scrollY = 0
+        instrumentation.runOnMainSync {
+            val scroll = requireNotNull(findView(requireNotNull(activity).window.decorView, ScrollView::class.java))
+            scroll.scrollTo(0, 100000)
+            scrollY = scroll.scrollY
+        }
+        assertTrue("Content should be taller than the phone viewport", scrollY > 0)
+        val started = CountDownLatch(1)
+        val allowCompletion = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        try {
+            startDelayedOperation(started, allowCompletion, completed) { manifestFile() }
+            assertTrue("The operation should start", started.await(5, TimeUnit.SECONDS))
+            instrumentation.waitForIdleSync()
+            var status: TextView? = null
+            instrumentation.runOnMainSync {
+                val root = requireNotNull(activity).window.decorView
+                val scroll = requireNotNull(findView(root, ScrollView::class.java))
+                scrollY = scroll.scrollY
+                status = descendants(root).filterIsInstance<TextView>()
+                    .singleOrNull { it.text.toString() == "Running delayed review operation" }
+            }
+            assertEquals(0, scrollY)
+            assertVisibleView(requireNotNull(status), "The running operation message should stay visible")
+        } finally {
+            allowCompletion.countDown()
+            assertTrue("The delayed operation should finish", completed.await(10, TimeUnit.SECONDS))
+        }
+        awaitMessage(instrumentation.targetContext.getString(R.string.derivative_created))
+    }
+
+    private fun manifestFile(): File = File(directory, "scan.json")
 
     fun testRotateUpdatesTheVisibleDeliverable() {
         openScan(createScan("review"))
@@ -389,6 +556,45 @@ class ReviewActivityTest : InstrumentationTestCase() {
             instrumentation.runOnMainSync { current.finish() }
             activity = previous
             galleryUri?.let { instrumentation.targetContext.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    fun testPreviewZoomActionsUpdateHelpAndKeepZoomAcrossResize() {
+        openScan(createScan("review"))
+        instrumentation.runOnMainSync {
+            val context = instrumentation.targetContext
+            val root = requireNotNull(activity).window.decorView
+            val preview = requireNotNull(findView(root, ScanPreviewView::class.java))
+            val info = requireNotNull(preview.createAccessibilityNodeInfo())
+            val labels = info.actionList.mapNotNull { it.label?.toString() }
+            assertTrue(labels.contains(context.getString(R.string.preview_action_zoom_in)))
+
+            assertTrue(preview.performAccessibilityAction(R.id.accessibility_zoom_in, null))
+            val zoomedState = context.getString(R.string.scan_preview_zoom_state, 2.0f)
+            val zoomedHelp = context.getString(R.string.review_preview_help_zoomed, 2.0f)
+            assertEquals(zoomedState, preview.stateDescription)
+            assertTrue(descendants(root).filterIsInstance<TextView>().any { it.text.toString() == zoomedHelp })
+
+            assertTrue(preview.width > 40 && preview.height > 40)
+            val newWidth = preview.width - 20
+            val newHeight = preview.height - 10
+            preview.measure(
+                View.MeasureSpec.makeMeasureSpec(newWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(newHeight, View.MeasureSpec.EXACTLY),
+            )
+            preview.layout(preview.left, preview.top, preview.left + newWidth, preview.top + newHeight)
+            assertEquals(zoomedState, preview.stateDescription)
+
+            val zoomedInfo = requireNotNull(preview.createAccessibilityNodeInfo())
+            val zoomedLabels = zoomedInfo.actionList.mapNotNull { it.label?.toString() }
+            assertTrue(zoomedLabels.contains(context.getString(R.string.preview_action_reset_zoom)))
+
+            assertTrue(preview.performAccessibilityAction(R.id.accessibility_reset_zoom, null))
+            assertEquals(context.getString(R.string.scan_preview_state_fit), preview.stateDescription)
+            assertTrue(descendants(root).filterIsInstance<TextView>().any {
+                it.text.toString() == context.getString(R.string.review_preview_help)
+            })
+            assertFalse(preview.performAccessibilityAction(R.id.accessibility_zoom_out, null))
         }
     }
 

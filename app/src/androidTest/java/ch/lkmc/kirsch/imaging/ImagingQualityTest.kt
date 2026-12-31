@@ -387,6 +387,32 @@ class ImagingQualityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testFusionOutputMatchesForSequentialAndParallelWorkers() {
+        // Highlight detection and row fusion are threaded independently by
+        // row bands; every worker count must produce the same bytes.
+        val print = smoothTonePrint()
+        val views = listOf(256.0 to 256.0, 400.0 to 256.0, 256.0 to 420.0).mapIndexed { index, (x, y) ->
+            withGlare(print, Point(x, y), noiseSeed = 11 * index + 5)
+        }
+        val masks = views.map { Mat(it.size(), CvType.CV_8UC1, Scalar.all(255.0)) }
+        val sequential = ConservativeFusion.fuseWithWorkers(views, masks, referenceIndex = 0, contributingFrameCount = views.size, workers = 1)
+        val parallel = ConservativeFusion.fuseWithWorkers(views, masks, referenceIndex = 0, contributingFrameCount = views.size, workers = 4)
+        try {
+            assertEquals("Parallel workers changed fused pixels", 0.0, Core.norm(sequential.image, parallel.image, Core.NORM_INF), 0.0)
+            assertEquals("Parallel workers changed confidence", 0.0, Core.norm(sequential.confidence, parallel.confidence, Core.NORM_INF), 0.0)
+            assertEquals("Parallel workers changed failure map", 0.0, Core.norm(sequential.failure, parallel.failure, Core.NORM_INF), 0.0)
+        } finally {
+            print.release()
+            views.forEach(Mat::release)
+            masks.forEach(Mat::release)
+            listOf(sequential, parallel).forEach { result ->
+                result.image.release()
+                result.confidence.release()
+                result.failure.release()
+            }
+        }
+    }
+
     fun testFusionDoesNotAddNoiseToFlatPrint() {
         val print = smoothTonePrint()
         val shifts = listOf(0.0 to 0.0, 0.9 to -0.45, -0.63 to 0.9, 0.27 to 0.72, -0.9 to -0.36)
@@ -505,6 +531,74 @@ class ImagingQualityTest : InstrumentationTestCase() {
             result.image.release()
             result.confidence.release()
             result.failure.release()
+        }
+    }
+
+    fun testMaskEncodingDoesNotChangeGlareDonorEvidence() {
+        // Fusion treats any nonzero mask byte as coverage. A mask filled with
+        // 1 rather than 255 must exclude the same displaced bright view as a
+        // 0/255 mask, leaving this glare where only one clean view remains.
+        val clean = Mat(96, 128, CvType.CV_8UC3, Scalar(100.0, 120.0, 140.0))
+        val reference = clean.clone()
+        Imgproc.rectangle(reference, Point(16.0, 16.0), Point(79.0, 79.0), Scalar(170.0, 190.0, 210.0), -1)
+        val cleanView = clean.clone()
+        val patched = clean.clone()
+        Imgproc.rectangle(patched, Point(96.0, 0.0), Point(127.0, 95.0), Scalar(230.0, 250.0, 255.0), -1)
+        val images = listOf(reference, cleanView, patched)
+        fun masks(value: Int) = List(images.size) { index ->
+            Mat(clean.size(), CvType.CV_8UC1, Scalar(if (index == 0) 255.0 else value.toDouble()))
+        }
+        val fullMasks = masks(255)
+        val byteMasks = masks(1)
+        val full = ConservativeFusion.fuse(images, fullMasks, referenceIndex = 0)
+        val byte = ConservativeFusion.fuse(images, byteMasks, referenceIndex = 0)
+        try {
+            val referencePixel = reference.get(48, 76)[1]
+            Log.i("KirschQualityTest", "mask_encoding reference=$referencePixel full=${full.image.get(48, 76)[1]} byte=${byte.image.get(48, 76)[1]}")
+            assertEquals("A one-clean-view reflection was replaced with a 255 mask", referencePixel, full.image.get(48, 76)[1], 2.0)
+            assertEquals("A one-clean-view reflection was replaced with a byte mask", referencePixel, byte.image.get(48, 76)[1], 2.0)
+            assertEquals("Mask encoding changed fused pixels", 0.0, Core.norm(full.image, byte.image, Core.NORM_INF))
+            assertEquals("Mask encoding changed confidence", 0.0, Core.norm(full.confidence, byte.confidence, Core.NORM_INF))
+            assertEquals("Mask encoding changed failure map", 0.0, Core.norm(full.failure, byte.failure, Core.NORM_INF))
+        } finally {
+            listOf(clean, reference, cleanView, patched).forEach(Mat::release)
+            fullMasks.forEach(Mat::release)
+            byteMasks.forEach(Mat::release)
+            full.image.release()
+            full.confidence.release()
+            full.failure.release()
+            byte.image.release()
+            byte.confidence.release()
+            byte.failure.release()
+        }
+    }
+
+    fun testMaskedReferencePixelsDoNotCreateGlareDonorEvidence() {
+        // Values under a zero reference mask are not part of the registered
+        // reference. They must not leak through the coarse donor blur and
+        // exclude valid donors in neighbouring covered pixels.
+        val referenceA = Mat(64, 64, CvType.CV_8UC3, Scalar.all(90.0))
+        val referenceB = referenceA.clone()
+        Imgproc.rectangle(referenceB, Point(0.0, 0.0), Point(15.0, 15.0), Scalar.all(110.0), -1)
+        val other = Mat(64, 64, CvType.CV_8UC3, Scalar.all(120.0))
+        val referenceMask = Mat(64, 64, CvType.CV_8UC1, Scalar.all(255.0))
+        Imgproc.rectangle(referenceMask, Point(0.0, 0.0), Point(15.0, 15.0), Scalar.all(0.0), -1)
+        val otherMask = Mat(64, 64, CvType.CV_8UC1, Scalar.all(255.0))
+        val imagesA = listOf(referenceA, other)
+        val imagesB = listOf(referenceB, other)
+        val masks = listOf(referenceMask, otherMask)
+        val donorsA = GlareDonors(imagesA, masks, referenceIndex = 0)
+        val donorsB = GlareDonors(imagesB, masks, referenceIndex = 0)
+        val rowA = ByteArray(64)
+        val rowB = ByteArray(64)
+        try {
+            for (y in 0 until 64) {
+                donorsA.excludedRow(1, y, rowA)
+                donorsB.excludedRow(1, y, rowB)
+                assertTrue("Row $y depends on masked-out reference pixels", rowA.contentEquals(rowB))
+            }
+        } finally {
+            listOf(referenceA, referenceB, other, referenceMask, otherMask).forEach(Mat::release)
         }
     }
 
@@ -958,6 +1052,49 @@ class ImagingQualityTest : InstrumentationTestCase() {
             } catch (error: IllegalArgumentException) {
                 assertTrue(error.message.orEmpty().contains("unique"))
             }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    fun testI420PayloadIsVerifiedBeforeDecode() {
+        val directory = File(instrumentation.targetContext.cacheDir, "i420-${UUID.randomUUID()}")
+        check(directory.mkdirs())
+        val payload = File(directory, "frame.i420")
+        val manifest = File(directory, "capture.json")
+        fun writeManifest(width: Int, height: Int, record: JSONObject) {
+            manifest.writeText(JSONObject()
+                .put("status", "accepted").put("mode", "yuv-420-888")
+                .put("frames", JSONArray().put(JSONObject()
+                    .put("frame_index", 0).put("width", width).put("height", height)
+                    .put("files", JSONArray().put(record))))
+                .toString())
+        }
+        try {
+            val bytes = ByteArray(24) { (it * 7).toByte() }
+            payload.writeBytes(bytes)
+            val validRecord = assetRecord(payload, "i420")
+            writeManifest(4, 4, validRecord)
+            val frames = CaptureFrameLoader.load(directory).second
+            try {
+                assertEquals(1, frames.size)
+                assertEquals(4, frames.single().bgr.cols())
+                assertEquals(4, frames.single().bgr.rows())
+            } finally {
+                frames.forEach { it.bgr.release() }
+            }
+
+            payload.writeBytes(ByteArray(24) { (bytes[it].toInt() xor 0x55).toByte() })
+            writeManifest(4, 4, validRecord)
+            val tampered = runCatching { CaptureFrameLoader.load(directory) }.exceptionOrNull()
+            assertTrue("Tampered payload was accepted", tampered is IllegalArgumentException)
+            assertTrue("Tampered payload failed for the wrong reason: ${tampered!!.message}", tampered.message.orEmpty().contains("hash mismatch"))
+
+            payload.writeBytes(bytes)
+            writeManifest(2, 2, assetRecord(payload, "i420"))
+            val mismatched = runCatching { CaptureFrameLoader.load(directory) }.exceptionOrNull()
+            assertTrue("Mismatched dimensions were accepted", mismatched is IllegalArgumentException)
+            assertTrue("Mismatched dimensions failed for the wrong reason: ${mismatched!!.message}", mismatched.message.orEmpty().contains("Invalid I420 byte count"))
         } finally {
             directory.deleteRecursively()
         }

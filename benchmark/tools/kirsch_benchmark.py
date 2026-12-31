@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import json
 import math
@@ -25,6 +26,10 @@ SCHEMA_VERSION = "0.1.0"
 VALIDATOR_VERSION = "0.1.0"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+# The benchmark schema asks for this many characters of a commit hash.
+MINIMUM_GIT_COMMIT_LENGTH = 7
+# Assets are hashed in blocks so a large payload never has to fit in memory.
+HASH_BLOCK_BYTES = 1 << 20
 DEVELOPMENT_SPLITS = {"dev-train", "dev-validation"}
 CONFIRMATORY_SPLITS = {"confirmatory-test"}
 CAPTURE_MODALITIES = {
@@ -35,6 +40,15 @@ CAPTURE_MODALITIES = {
     "physical-target",
 }
 CAPTURE_STATUSES = {"accepted", "rejected", "failed", "aborted"}
+SCAN_STATES = {"processing", "review", "accepted", "failed"}
+DERIVATIVE_KINDS = {
+    "acquisition-master",
+    "acquisition-derived",
+    "confidence-map",
+    "failure-map",
+    "restored",
+    "generative",
+}
 ANNOTATION_LAYERS = {
     "surface-glare-hotspot",
     "surface-glare-sheen",
@@ -115,6 +129,60 @@ class Validator:
         for key in value:
             if key not in allowed_set:
                 self.issue("UNKNOWN_FIELD", _pointer(pointer, key), "field is not allowed")
+        # Wherever an extensions object is allowed, only an object is allowed.
+        if "extensions" in allowed_set and not isinstance(value.get("extensions", {}), dict):
+            self.issue("TYPE_OBJECT", _pointer(pointer, "extensions"), "must be an object")
+
+    def is_one_of(self, value: Any, allowed: Iterable[str]) -> bool:
+        """Membership for a field that must hold one of the strings in allowed.
+
+        A manifest may put an array or an object anywhere. Testing such a
+        value against a set raises, so the type is checked first.
+        """
+        return isinstance(value, str) and value in set(allowed)
+
+    def validate_text(self, value: Any, pointer: str) -> bool:
+        """A string that says something; surrounding space does not count."""
+        if not isinstance(value, str):
+            self.issue("TYPE_STRING", pointer, "must be a string")
+            return False
+        if not value.strip():
+            self.issue("EMPTY_TEXT", pointer, "must not be blank")
+            return False
+        return True
+
+    def validate_string_array(self, value: Any, pointer: str, required: bool = False) -> bool:
+        if not isinstance(value, list):
+            self.issue("TYPE_ARRAY", pointer, "must be an array")
+            return False
+        if required and not value:
+            self.issue("EMPTY_ARRAY", pointer, "must not be empty")
+            return False
+        for index, item in enumerate(value):
+            if not isinstance(item, str):
+                self.issue("TYPE_STRING", _pointer(pointer, index), "must be a string")
+        return True
+
+    def inspect_file(self, path: Path | None, pointer: str) -> tuple[int, str] | None:
+        """Size and SHA-256 of a resolved asset.
+
+        None when there is no resolved path to read (the reason was recorded
+        where resolution failed) or when the file cannot be read, which is
+        recorded here.
+        """
+        if path is None:
+            return None
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with path.open("rb") as source:
+                for block in iter(lambda: source.read(HASH_BLOCK_BYTES), b""):
+                    digest.update(block)
+                    size += len(block)
+        except OSError as error:
+            self.issue("ASSET_UNREADABLE", pointer, f"file cannot be read: {error}")
+            return None
+        return size, digest.hexdigest()
 
     def validate_id(self, value: Any, pointer: str) -> bool:
         if not isinstance(value, str) or not ID_PATTERN.fullmatch(value):
@@ -147,6 +215,9 @@ class Validator:
         if "\\" in raw:
             self.issue("INVALID_PATH", pointer, "backslashes are not allowed")
             return None
+        if any(ord(character) < 32 for character in raw):
+            self.issue("INVALID_PATH", pointer, "control characters are not allowed")
+            return None
         pure = PurePosixPath(raw)
         if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
             self.issue("INVALID_PATH", pointer, "path must be normalized and relative")
@@ -156,6 +227,18 @@ class Validator:
             resolved = candidate.resolve(strict=True)
         except FileNotFoundError:
             self.issue("ASSET_MISSING", pointer, f"file does not exist: {raw}")
+            return None
+        except OSError as error:
+            # A path through a regular file or an unreadable directory is a
+            # missing asset to the reader; a symlink loop is a symlink.
+            if error.errno == errno.ELOOP:
+                self.issue("SYMLINK_ASSET", pointer, "symlinked assets are not allowed")
+            else:
+                self.issue("ASSET_MISSING", pointer, f"file cannot be reached: {error}")
+            return None
+        except RuntimeError:
+            # Python 3.11 reports a symlink loop this way instead.
+            self.issue("SYMLINK_ASSET", pointer, "symlinked assets are not allowed")
             return None
         if resolved != self.root and self.root not in resolved.parents:
             self.issue("PATH_ESCAPE", pointer, "path resolves outside the manifest root")
@@ -193,21 +276,25 @@ class Validator:
         asset_id = asset.get("asset_id")
         self.validate_id(asset_id, _pointer(pointer, "asset_id"))
         path = self.resolve_asset_path(asset.get("path"), _pointer(pointer, "path"))
+        for field in ("role", "media_type"):
+            self.validate_text(asset.get(field), _pointer(pointer, field))
+        if "color_space" in asset and not isinstance(asset["color_space"], str):
+            self.issue("TYPE_STRING", _pointer(pointer, "color_space"), "must be a string")
         byte_count = asset.get("bytes")
         if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
             self.issue("INVALID_BYTES", _pointer(pointer, "bytes"), "must be a non-negative integer")
         digest = asset.get("sha256")
         if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
             self.issue("INVALID_SHA256", _pointer(pointer, "sha256"), "must be lowercase SHA-256")
-        if path is not None:
-            actual_bytes = path.stat().st_size
+        actual = self.inspect_file(path, pointer)
+        if actual is not None:
+            actual_bytes, actual_digest = actual
             if isinstance(byte_count, int) and actual_bytes != byte_count:
                 self.issue(
                     "ASSET_SIZE_MISMATCH",
                     _pointer(pointer, "bytes"),
                     f"declared {byte_count}, found {actual_bytes}",
                 )
-            actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if isinstance(digest, str) and actual_digest != digest:
                 self.issue(
                     "ASSET_HASH_MISMATCH",
@@ -224,6 +311,20 @@ class Validator:
                         "must be a positive integer",
                     )
         return asset_id if isinstance(asset_id, str) else None
+
+
+def _roles(asset_records: dict[str, dict[str, Any]], references: Any) -> set[str]:
+    """Roles of the referenced assets. A role that is not text can satisfy no
+    required role, so it is left out instead of being put into the set."""
+    if not isinstance(references, list):
+        return set()
+    return {
+        role
+        for reference in references
+        if isinstance(reference, str)
+        for role in (asset_records.get(reference, {}).get("role"),)
+        if isinstance(role, str)
+    }
 
 
 def _duplicates(values: Iterable[str]) -> set[str]:
@@ -269,8 +370,10 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
         )
     validator.validate_id(data.get("dataset_id"), "/dataset_id")
     created = validator.validate_timestamp(data.get("created_utc"), "/created_utc")
+    # Privacy depends on a stated access policy; a blank one states nothing.
+    validator.validate_text(data.get("access_policy"), "/access_policy")
     phase = data.get("study_phase")
-    if phase not in {"protocol-development", "confirmatory"}:
+    if not validator.is_one_of(phase, {"protocol-development", "confirmatory"}):
         validator.issue(
             "STUDY_PHASE", "/study_phase", "must be protocol-development or confirmatory"
         )
@@ -290,8 +393,18 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
     if validator.require_keys(protocol, "/protocol", protocol_required):
         validator.reject_unknown(protocol, "/protocol", protocol_required | {"extensions"})
         validator.validate_id(protocol.get("protocol_id"), "/protocol/protocol_id")
-        if protocol.get("status") not in {"draft", "frozen"}:
+        if not validator.is_one_of(protocol.get("status"), {"draft", "frozen"}):
             validator.issue("PROTOCOL_STATUS", "/protocol/status", "must be draft or frozen")
+        if not isinstance(protocol.get("version"), str):
+            validator.issue("TYPE_STRING", "/protocol/version", "must be a string")
+        # A short or blank hash cannot tie a frozen protocol to its code.
+        commit = protocol.get("git_commit")
+        if not isinstance(commit, str) or len(commit.strip()) < MINIMUM_GIT_COMMIT_LENGTH:
+            validator.issue(
+                "INVALID_GIT_COMMIT",
+                "/protocol/git_commit",
+                f"must be a commit hash of at least {MINIMUM_GIT_COMMIT_LENGTH} characters",
+            )
         if protocol.get("validator_version") != VALIDATOR_VERSION:
             validator.issue(
                 "VALIDATOR_VERSION",
@@ -360,12 +473,16 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
         if validator.validate_id(group_id, _pointer(pointer, "source_group_id")):
             group_ids.append(group_id)
         split = group.get("split")
-        if split not in allowed_splits:
+        if not validator.is_one_of(split, allowed_splits):
             validator.issue(
                 "INVALID_SPLIT",
                 _pointer(pointer, "split"),
                 f"{phase} allows only {sorted(allowed_splits)}",
             )
+        # Why these prints belong together is the leakage control itself.
+        validator.validate_string_array(
+            group.get("membership_basis"), _pointer(pointer, "membership_basis"), required=True
+        )
         prints = group.get("prints")
         if not isinstance(prints, list) or not prints:
             validator.issue("PRINTS_REQUIRED", _pointer(pointer, "prints"), "must be non-empty")
@@ -397,6 +514,19 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                     )
                 elif isinstance(group_id, str) and isinstance(split, str):
                     print_to_group[print_id] = (group_id, split)
+            # The rights basis is the consent record; the strata select the sample.
+            for field in (
+                "rights_basis",
+                "surface_finish",
+                "print_process",
+                "mounting",
+                "measurement_method",
+            ):
+                validator.validate_text(print_record.get(field), _pointer(print_pointer, field))
+            for field in ("geometry_conditions", "content_tags"):
+                validator.validate_string_array(
+                    print_record.get(field), _pointer(print_pointer, field)
+                )
             for dimension in ("width_mm", "height_mm"):
                 value = print_record.get(dimension)
                 if (
@@ -454,19 +584,32 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                 f"unknown physical_print_id: {print_id}",
             )
         modality = capture.get("modality")
-        if modality not in CAPTURE_MODALITIES:
+        if not validator.is_one_of(modality, CAPTURE_MODALITIES):
             validator.issue(
                 "CAPTURE_MODALITY",
                 _pointer(pointer, "modality"),
                 f"must be one of {sorted(CAPTURE_MODALITIES)}",
             )
         status = capture.get("status")
-        if status not in CAPTURE_STATUSES:
+        if not validator.is_one_of(status, CAPTURE_STATUSES):
             validator.issue(
                 "CAPTURE_STATUS",
                 _pointer(pointer, "status"),
                 f"must be one of {sorted(CAPTURE_STATUSES)}",
             )
+        # Who captured, on which device and build, in which block and repeat:
+        # the schema wants identifiers, so a manifest can be joined on them.
+        for field in (
+            "comparison_block_id",
+            "repeat_id",
+            "operator_id",
+            "device_snapshot_id",
+            "software_build_id",
+        ):
+            validator.validate_id(capture.get(field), _pointer(pointer, field))
+        validator.validate_string_array(
+            capture.get("protocol_deviations"), _pointer(pointer, "protocol_deviations")
+        )
         if not isinstance(capture.get("accepted"), bool):
             validator.issue("TYPE_BOOL", _pointer(pointer, "accepted"), "must be a boolean")
         accepted = capture.get("accepted")
@@ -521,7 +664,7 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                     )
                     capture_payload_valid = False
         frames = capture.get("frames", [])
-        if modality in {"phone-raw-burst", "phone-yuv-burst"}:
+        if validator.is_one_of(modality, {"phone-raw-burst", "phone-yuv-burst"}):
             _validate_frames(
                 validator,
                 frames,
@@ -551,12 +694,8 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                 capture_payload_valid = False
             if not isinstance(frames, list) or not frames:
                 capture_payload_valid = False
-        if capture_payload_valid and isinstance(references, list):
-            roles = {
-                asset_records[reference].get("role")
-                for reference in references
-                if reference in asset_records
-            }
+        # A modality that is not a known name was reported above.
+        if capture_payload_valid and isinstance(references, list) and isinstance(modality, str):
             required_roles = {
                 "flatbed-reference": {"flatbed-master"},
                 "phone-raw-burst": {"phone-raw-frame", "capture-result"},
@@ -564,7 +703,7 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                 "photoscan-export": {"photoscan-export"},
                 "physical-target": {"target-observation"},
             }.get(modality, set())
-            if not required_roles.issubset(roles):
+            if not required_roles.issubset(_roles(asset_records, references)):
                 validator.issue(
                     "CAPTURE_ASSET_ROLE",
                     _pointer(pointer, "asset_ids"),
@@ -606,7 +745,7 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
             target_id = target.get("target_instance_id")
             if validator.validate_id(target_id, _pointer(pointer, "target_instance_id")):
                 target_ids.append(target_id)
-            if target.get("role") not in {"profile-creation", "verification"}:
+            if not validator.is_one_of(target.get("role"), {"profile-creation", "verification"}):
                 validator.issue(
                     "TARGET_ROLE", _pointer(pointer, "role"), "must be profile-creation or verification"
                 )
@@ -678,7 +817,7 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                     f"unknown physical_print_id: {print_id}",
                 )
             status = annotation.get("status")
-            if status not in {"draft", "accepted", "rejected"}:
+            if not validator.is_one_of(status, {"draft", "accepted", "rejected"}):
                 validator.issue(
                     "ANNOTATION_STATUS",
                     _pointer(pointer, "status"),
@@ -770,7 +909,7 @@ def validate_benchmark(manifest_path: Path) -> list[Issue]:
                         continue
                     validator.reject_unknown(layer, layer_pointer, {"kind", "asset_id", "extensions"})
                     kind = layer.get("kind")
-                    if kind not in ANNOTATION_LAYERS:
+                    if not validator.is_one_of(kind, ANNOTATION_LAYERS):
                         validator.issue(
                             "ANNOTATION_LAYER_KIND",
                             _pointer(layer_pointer, "kind"),
@@ -1012,7 +1151,6 @@ def _validate_frames(
         if not isinstance(references, list) or not references:
             validator.issue("FRAME_ASSETS", _pointer(frame_pointer, "asset_ids"), "must be non-empty")
         else:
-            frame_roles: set[str] = set()
             for reference_index, reference in enumerate(references):
                 reference_pointer = _pointer(_pointer(frame_pointer, "asset_ids"), reference_index)
                 if not isinstance(reference, str):
@@ -1024,8 +1162,6 @@ def _validate_frames(
                         reference_pointer,
                         f"unknown asset_id: {reference}",
                     )
-                else:
-                    frame_roles.add(asset_records[reference].get("role"))
                 if reference in used_assets:
                     validator.issue(
                         "FRAME_ASSET_REUSED",
@@ -1034,7 +1170,7 @@ def _validate_frames(
                     )
                 else:
                     used_assets.add(reference)
-            if not expected_roles.issubset(frame_roles):
+            if not expected_roles.issubset(_roles(asset_records, references)):
                 validator.issue(
                     "FRAME_ASSET_ROLE",
                     _pointer(frame_pointer, "asset_ids"),
@@ -1080,11 +1216,14 @@ def validate_capture_package(manifest_path: Path) -> list[Issue]:
     if created is not None and completed is not None and completed < created:
         validator.issue("CAPTURE_TIME_ORDER", "/completed_utc", "precedes creation")
     mode = data.get("mode")
-    if mode not in {"raw-sensor", "yuv-420-888"}:
+    if not validator.is_one_of(mode, {"raw-sensor", "yuv-420-888"}):
         validator.issue("CAPTURE_MODE", "/mode", "must be raw-sensor or yuv-420-888")
     status = data.get("status")
-    if status not in CAPTURE_STATUSES:
+    if not validator.is_one_of(status, CAPTURE_STATUSES):
         validator.issue("CAPTURE_STATUS", "/status", f"must be one of {sorted(CAPTURE_STATUSES)}")
+    for field in ("camera", "device"):
+        if not isinstance(data.get(field), dict):
+            validator.issue("TYPE_OBJECT", f"/{field}", "must be an object")
     requested = data.get("requested_frame_count")
     received = data.get("received_frame_count")
     persisted = data.get("persisted_frame_count")
@@ -1159,6 +1298,12 @@ def _validate_capture_package_frames(
         if not validator.require_keys(frame, pointer, required):
             continue
         validator.reject_unknown(frame, pointer, required | {"extensions"})
+        for dimension in ("width", "height"):
+            size = frame.get(dimension)
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                validator.issue(
+                    "INVALID_DIMENSION", _pointer(pointer, dimension), "must be a positive integer"
+                )
         frame_index = frame.get("frame_index")
         timestamp = frame.get("sensor_timestamp_ns")
         if isinstance(frame_index, int) and not isinstance(frame_index, bool) and frame_index >= 0:
@@ -1254,6 +1399,39 @@ def _validate_capture_package_frames(
         validator.issue("TIMESTAMP_ORDER", "/frames", "timestamps must strictly increase")
 
 
+def _acquisition_candidates(root: Path, scan_id: str) -> list[tuple[Path, str]]:
+    """Where the capture.json that produced a scan may sit, preferred first.
+
+    A zip export pairs scans/<id>/scan.json with acquisitions/<id>/capture.json.
+    The app's own storage, copied off a device, keeps captures/<id>/capture.json
+    beside scans/product/<id>/scan.json. A data drop may keep captures/<id>/
+    beside scans/<id>/. Labels name the path with <scan_id> in its place.
+    """
+    if not ID_PATTERN.fullmatch(scan_id):
+        # The id becomes a folder name; anything else could climb out of the tree.
+        return []
+    shared = root.parent.parent
+    exported = "acquisitions/<scan_id>/capture.json"
+    stored = "captures/<scan_id>/capture.json"
+    if root.parent.name == "scans":
+        return [
+            (shared / "acquisitions" / scan_id / "capture.json", exported),
+            (shared / "captures" / scan_id / "capture.json", stored),
+        ]
+    if root.parent.name == "product" and root.parent.parent.name == "scans":
+        return [(shared.parent / "captures" / scan_id / "capture.json", stored)]
+    return []
+
+
+def _acquisition_missing(candidates: list[tuple[Path, str]]) -> str:
+    if not candidates:
+        return (
+            "place the scan under scans/<scan_id>/ (a zip export) or "
+            "scans/product/<scan_id>/ (app storage) so its paired capture.json can be found"
+        )
+    return f"paired {' or '.join(label for _, label in candidates)} is required"
+
+
 def _validate_capture_file_record(
     validator: Validator,
     file_record: Any,
@@ -1264,16 +1442,19 @@ def _validate_capture_file_record(
     if not validator.require_keys(file_record, pointer, required):
         return None
     validator.reject_unknown(file_record, pointer, required)
+    for field in ("role", "media_type"):
+        validator.validate_text(file_record.get(field), _pointer(pointer, field))
     if expected_role is not None and file_record.get("role") != expected_role:
         validator.issue("FILE_ROLE", _pointer(pointer, "role"), f"expected {expected_role}")
     resolved = validator.resolve_asset_path(file_record.get("path"), _pointer(pointer, "path"))
     byte_count = file_record.get("bytes")
     digest = file_record.get("sha256")
-    if resolved is not None:
-        if not isinstance(byte_count, int) or byte_count != resolved.stat().st_size:
+    actual = validator.inspect_file(resolved, pointer)
+    if actual is not None:
+        actual_bytes, actual_digest = actual
+        if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count != actual_bytes:
             validator.issue("ASSET_SIZE_MISMATCH", _pointer(pointer, "bytes"), "size differs")
-        actual = hashlib.sha256(resolved.read_bytes()).hexdigest()
-        if digest != actual:
+        if digest != actual_digest:
             validator.issue("ASSET_HASH_MISMATCH", _pointer(pointer, "sha256"), "hash differs")
     if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
         validator.issue("INVALID_SHA256", _pointer(pointer, "sha256"), "must be lowercase SHA-256")
@@ -1316,7 +1497,7 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
         validator.issue("SCHEMA_VERSION", "/schema_version", "expected 1.0.0")
     validator.validate_id(data.get("scan_id"), "/scan_id")
     state = data.get("state")
-    if state not in {"processing", "review", "accepted", "failed"}:
+    if not validator.is_one_of(state, SCAN_STATES):
         validator.issue("SCAN_STATE", "/state", "invalid scan state")
     if "processing_attempt" in data and (
         not isinstance(data["processing_attempt"], int)
@@ -1336,9 +1517,8 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
         if field in data:
             validator.validate_timestamp(data[field], f"/{field}")
     acquisition_digest = data.get("acquisition_sha256")
-    if acquisition_digest is not None and (
-        not isinstance(acquisition_digest, str)
-        or not SHA256_PATTERN.fullmatch(acquisition_digest)
+    if "acquisition_sha256" in data and (
+        not isinstance(acquisition_digest, str) or not SHA256_PATTERN.fullmatch(acquisition_digest)
     ):
         validator.issue("INVALID_SHA256", "/acquisition_sha256", "must be lowercase SHA-256")
     for field in ("source_retained", "used_fusion", "auto_crop_detected"):
@@ -1347,8 +1527,6 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
     advice = data.get("capture_advice", [])
     if not isinstance(advice, list) or any(not isinstance(item, str) or not item for item in advice):
         validator.issue("CAPTURE_ADVICE", "/capture_advice", "must be an array of nonempty strings")
-    if "extensions" in data and not isinstance(data["extensions"], dict):
-        validator.issue("TYPE_OBJECT", "/extensions", "must be an object")
 
     def validate_rotation(value: Any, pointer: str) -> None:
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3:
@@ -1379,6 +1557,11 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
             validator.issue("TYPE_OBJECT", pointer, "must be an object")
             return
         validator.reject_unknown(value, pointer, {"area_pixels", "normalized_points"})
+        area = value.get("area_pixels")
+        if "area_pixels" in value and (
+            not isinstance(area, (int, float)) or isinstance(area, bool) or not math.isfinite(area) or area < 0
+        ):
+            validator.issue("QUAD_AREA", f"{pointer}/area_pixels", "must be a finite number of at least 0")
         points = value.get("normalized_points")
         if not isinstance(points, list) or len(points) != 4:
             validator.issue("QUAD_POINTS", f"{pointer}/normalized_points", "must contain four points")
@@ -1401,8 +1584,9 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
         if field in data:
             validate_quad(data[field], f"/{field}")
 
-    archival = data.get("archival_scale")
-    if archival is not None:
+    # The schema allows an object or no key at all, not a null.
+    if "archival_scale" in data:
+        archival = data["archival_scale"]
         pointer = "/archival_scale"
         archival_required = {
             "recorded_utc",
@@ -1423,8 +1607,10 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
             if "rescaled_utc" in archival:
                 validator.validate_timestamp(archival["rescaled_utc"], f"{pointer}/rescaled_utc")
             authority = archival.get("authority")
-            if authority not in {"confirmed-dimensions", "coplanar-target"}:
+            if not validator.is_one_of(authority, {"confirmed-dimensions", "coplanar-target"}):
                 validator.issue("SCALE_AUTHORITY", f"{pointer}/authority", "invalid authority")
+            if "target_id" in archival:
+                validator.validate_text(archival["target_id"], f"{pointer}/target_id")
             if authority == "coplanar-target" and not archival.get("target_id"):
                 validator.issue("TARGET_ID", f"{pointer}/target_id", "coplanar target requires ID")
             for field in (
@@ -1444,7 +1630,7 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
                 validator.issue("SCALE_CLAIM", f"{pointer}/claim", "invalid claim")
             if archival.get("delivered_resolution_claimed") is not False:
                 validator.issue("RESOLUTION_CLAIM", f"{pointer}/delivered_resolution_claimed", "must be false")
-    if state in {"review", "accepted"}:
+    if validator.is_one_of(state, {"review", "accepted"}):
         final_required = {
             "created_utc",
             "acquisition_sha256",
@@ -1461,33 +1647,30 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
             validator.issue("SOURCE_RETENTION", "/source_retained", "must be true")
         if state == "accepted" and "accepted_utc" not in data:
             validator.issue("ACCEPTED_TIMESTAMP", "/accepted_utc", "accepted scan requires timestamp")
-        acquisition_file = None
-        if validator.root.parent.name == "scans":
-            acquisition_file = (
-                validator.root.parent.parent
-                / "acquisitions"
-                / str(data.get("scan_id"))
-                / "capture.json"
-            )
-        if acquisition_file is None or not acquisition_file.is_file():
+        # The scan's own folders say where its acquisition is kept.
+        candidates = _acquisition_candidates(validator.root, str(data.get("scan_id")))
+        acquisition_file = next((path for path, _ in candidates if path.is_file()), None)
+        if acquisition_file is None:
             validator.issue(
                 "ACQUISITION_MISSING",
                 "/acquisition_manifest",
-                "paired acquisitions/<scan_id>/capture.json is required",
-            )
-        elif hashlib.sha256(acquisition_file.read_bytes()).hexdigest() != acquisition_digest:
-            validator.issue(
-                "ACQUISITION_HASH_MISMATCH",
-                "/acquisition_sha256",
-                "paired capture.json hash differs",
+                _acquisition_missing(candidates),
             )
         else:
-            for issue in validate_capture_package(acquisition_file):
+            acquisition = validator.inspect_file(acquisition_file, "/acquisition_manifest")
+            if acquisition is None or acquisition[1] != acquisition_digest:
                 validator.issue(
-                    f"ACQUISITION_{issue.code}",
-                    f"/acquisition{issue.pointer}",
-                    issue.message,
+                    "ACQUISITION_HASH_MISMATCH",
+                    "/acquisition_sha256",
+                    "paired capture.json hash differs",
                 )
+            else:
+                for issue in validate_capture_package(acquisition_file):
+                    validator.issue(
+                        f"ACQUISITION_{issue.code}",
+                        f"/acquisition{issue.pointer}",
+                        issue.message,
+                    )
         for field in ("preview_path", "working_image_path", "processing_report"):
             if field in data:
                 validator.resolve_asset_path(data[field], f"/{field}")
@@ -1512,15 +1695,11 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
                 validator.reject_unknown(derivative, pointer, derivative_allowed)
                 if "output_rotation_quarter_turns" in derivative:
                     validate_rotation(derivative["output_rotation_quarter_turns"], f"{pointer}/output_rotation_quarter_turns")
-                if derivative.get("kind") not in {
-                    "acquisition-master",
-                    "acquisition-derived",
-                    "confidence-map",
-                    "failure-map",
-                    "restored",
-                    "generative",
-                }:
+                if not validator.is_one_of(derivative.get("kind"), DERIVATIVE_KINDS):
                     validator.issue("DERIVATIVE_KIND", f"{pointer}/kind", "invalid derivative kind")
+                for field in ("media_type", "recipe"):
+                    if field in derivative:
+                        validator.validate_text(derivative[field], f"{pointer}/{field}")
                 byte_count = derivative.get("bytes")
                 if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count <= 0:
                     validator.issue("INVALID_BYTES", f"{pointer}/bytes", "must be a positive integer")
@@ -1532,23 +1711,26 @@ def validate_scan_package(manifest_path: Path) -> list[Issue]:
                     if path_value.casefold() in paths:
                         validator.issue("PATH_COLLISION", f"{pointer}/path", "duplicate path")
                     paths.add(path_value.casefold())
-                if resolved is not None:
-                    if derivative.get("bytes") != resolved.stat().st_size:
+                actual = validator.inspect_file(resolved, pointer)
+                if actual is not None:
+                    if derivative.get("bytes") != actual[0]:
                         validator.issue("ASSET_SIZE_MISMATCH", f"{pointer}/bytes", "size differs")
-                    actual = hashlib.sha256(resolved.read_bytes()).hexdigest()
-                    if derivative.get("sha256") != actual:
+                    if derivative.get("sha256") != actual[1]:
                         validator.issue("ASSET_HASH_MISMATCH", f"{pointer}/sha256", "hash differs")
                 digest = derivative.get("sha256")
                 if not isinstance(digest, str) or not SHA256_PATTERN.fullmatch(digest):
                     validator.issue("INVALID_SHA256", f"{pointer}/sha256", "must be lowercase SHA-256")
                 parent_path = derivative.get("parent_path")
                 parent_digest = derivative.get("parent_sha256")
-                if parent_path is not None:
+                if "parent_path" in derivative:
                     parent = validator.resolve_asset_path(parent_path, f"{pointer}/parent_path")
-                    if parent is not None and hashlib.sha256(parent.read_bytes()).hexdigest() != parent_digest:
+                    content = validator.inspect_file(parent, f"{pointer}/parent_path")
+                    if content is not None and content[1] != parent_digest:
                         validator.issue("PARENT_HASH_MISMATCH", f"{pointer}/parent_sha256", "hash differs")
-    if state == "failed" and not isinstance(data.get("error"), str):
-        validator.issue("FAILURE_REASON", "/error", "failed scan requires an error")
+    if state == "failed" and not (
+        isinstance(data.get("error"), str) and data["error"].strip()
+    ):
+        validator.issue("FAILURE_REASON", "/error", "failed scan requires a non-blank error")
     return sorted(validator.issues)
 
 

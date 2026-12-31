@@ -336,6 +336,7 @@ object DerivativeStore {
             JSONObject()
                 .put("path", file.relativeTo(root).invariantSeparatorsPath)
                 .put("kind", kind)
+                .put("media_type", mediaType(file))
                 .put("recipe", recipe)
                 .put("output_rotation_quarter_turns", manifest.optInt("output_rotation_quarter_turns", 0))
                 .put("created_utc", Instant.now().toString())
@@ -344,6 +345,12 @@ object DerivativeStore {
                 .put("bytes", file.length())
                 .put("sha256", sha256(file)),
         )
+    }
+
+    private fun mediaType(file: File): String = when (file.extension.lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "tif", "tiff" -> "image/tiff"
+        else -> "application/octet-stream"
     }
 
     private fun uniqueFile(directory: File, stem: String, extension: String): File {

@@ -8,8 +8,6 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Size
 import java.io.File
-import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.time.Instant
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
@@ -62,9 +60,18 @@ class CapturePackageWriter(
             "Unable to create capture directory: $framesDirectory"
         }
         val characteristicsFile = File(root, "camera-characteristics.json")
-        writeJsonAtomically(characteristicsFile, cameraJson)
+        val characteristics = CaptureFiles.writeJsonAtomically(characteristicsFile, cameraJson)
         cameraRecord = JSONObject(cameraJson.toString())
-            .put("characteristics_file", fileRecord(characteristicsFile, "camera-characteristics", "application/json"))
+            .put(
+                "characteristics_file",
+                fileRecord(
+                    characteristics.file,
+                    "camera-characteristics",
+                    "application/json",
+                    characteristics.sha256,
+                    characteristics.bytes,
+                ),
+            )
     }
 
     fun outputDirectory(): File = root
@@ -94,7 +101,7 @@ class CapturePackageWriter(
         val stem = "frame-%02d".format(tag.frameIndex)
         val receivedElapsedNs = SystemClock.elapsedRealtimeNanos()
         var packed: Yuv420Packer.Packed? = null
-        val imageFile: File
+        val imageWritten: CaptureFiles.Written
         val imageRole: String
         val mediaType: String
         val width: Int
@@ -102,15 +109,15 @@ class CapturePackageWriter(
         val format: String
         if (mode == CaptureMode.RAW) {
             require(image.format == android.graphics.ImageFormat.RAW_SENSOR)
-            imageFile = File(framesDirectory, "$stem.dng")
-            val temporary = File(framesDirectory, "$stem.dng.partial")
-            val creator = DngCreator(characteristics, tagged.result)
-            try {
-                FileOutputStream(temporary).use { output -> creator.writeImage(output, image) }
-            } finally {
-                creator.close()
+            val imageFile = File(framesDirectory, "$stem.dng")
+            imageWritten = CaptureFiles.writeAtomically(imageFile) { output ->
+                val creator = DngCreator(characteristics, tagged.result)
+                try {
+                    creator.writeImage(output, image)
+                } finally {
+                    creator.close()
+                }
             }
-            moveAtomically(temporary, imageFile)
             imageRole = "dng"
             mediaType = "image/x-adobe-dng"
             width = image.width
@@ -119,15 +126,14 @@ class CapturePackageWriter(
         } else {
             require(image.format == android.graphics.ImageFormat.YUV_420_888)
             packed = Yuv420Packer.pack(image)
-            imageFile = File(framesDirectory, "$stem.i420")
-            writeBytesAtomically(imageFile, packed.bytes)
+            val imageFile = File(framesDirectory, "$stem.i420")
+            imageWritten = CaptureFiles.writeBytesAtomically(imageFile, packed.bytes)
             imageRole = "i420"
             mediaType = "application/octet-stream"
             width = packed.width
             height = packed.height
             format = "I420"
         }
-        val metadataFile = File(framesDirectory, "$stem.json")
         val metadata = CaptureMetadata.resultJson(
             tagged.result,
             tag,
@@ -136,7 +142,7 @@ class CapturePackageWriter(
             packed?.sourcePlanes,
             packed?.crop ?: image.cropRect,
         )
-        writeJsonAtomically(metadataFile, metadata)
+        val metadataWritten = CaptureFiles.writeJsonAtomically(File(framesDirectory, "$stem.json"), metadata)
         val record = JSONObject()
             .put("frame_index", tag.frameIndex)
             .put("sensor_timestamp_ns", tagged.result.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP))
@@ -147,8 +153,20 @@ class CapturePackageWriter(
                 "files",
                 JSONArray(
                     listOf(
-                        fileRecord(imageFile, imageRole, mediaType),
-                        fileRecord(metadataFile, "capture-metadata", "application/json"),
+                        fileRecord(
+                            imageWritten.file,
+                            imageRole,
+                            mediaType,
+                            imageWritten.sha256,
+                            imageWritten.bytes,
+                        ),
+                        fileRecord(
+                            metadataWritten.file,
+                            "capture-metadata",
+                            "application/json",
+                            metadataWritten.sha256,
+                            metadataWritten.bytes,
+                        ),
                     ),
                 ),
             )
@@ -203,48 +221,23 @@ class CapturePackageWriter(
                     .put("thermal_status_end", powerManager?.currentThermalStatus),
             )
         val output = File(root, "capture.json")
-        writeJsonAtomically(output, manifest)
+        CaptureFiles.writeJsonAtomically(output, manifest)
         return output
     }
 
-    private fun fileRecord(file: File, role: String, mediaType: String): JSONObject =
+    private fun fileRecord(
+        file: File,
+        role: String,
+        mediaType: String,
+        sha256: String,
+        bytes: Long,
+    ): JSONObject =
         JSONObject()
             .put("path", file.relativeTo(root).invariantSeparatorsPath)
             .put("role", role)
             .put("media_type", mediaType)
-            .put("bytes", file.length())
-            .put("sha256", sha256(file))
-
-    private fun writeJsonAtomically(destination: File, value: JSONObject) {
-        writeBytesAtomically(destination, (value.toString(2) + "\n").toByteArray(Charsets.UTF_8))
-    }
-
-    private fun writeBytesAtomically(destination: File, bytes: ByteArray) {
-        val temporary = File(destination.parentFile, "${destination.name}.partial")
-        FileOutputStream(temporary).use { output ->
-            output.write(bytes)
-            output.fd.sync()
-        }
-        moveAtomically(temporary, destination)
-    }
-
-    private fun moveAtomically(source: File, destination: File) {
-        check(!destination.exists()) { "Refusing to overwrite $destination" }
-        check(source.renameTo(destination)) { "Unable to finalize $destination" }
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
-    }
+            .put("bytes", bytes)
+            .put("sha256", sha256)
 
     private fun usedHeapBytes(): Long {
         val runtime = Runtime.getRuntime()
