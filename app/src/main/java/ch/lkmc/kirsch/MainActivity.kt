@@ -308,7 +308,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
         }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (captureId != null && captureId == pendingReviewScanId) clearPendingReview(captureId)
+            if (captureId != null) clearPendingReview(captureId)
             showStatus(message)
         }
     }
@@ -338,7 +338,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
     override fun onScanFailed(captureId: String, error: Throwable) {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
-            if (captureId == pendingReviewScanId) clearPendingReview(captureId)
+            clearPendingReview(captureId)
             if (captureInProgress) return@runOnUiThread
             showStatus(getString(R.string.scan_failed, error.message ?: error.javaClass.simpleName))
         }
@@ -472,9 +472,7 @@ class MainActivity : Activity(), Camera2BurstController.Listener, ScanQueue.List
             showRetryDialog(scan)
             return
         }
-        scan.manifest.parentFile?.name?.let { scanId ->
-            if (scanId == pendingReviewScanId) clearPendingReview(scanId)
-        }
+        scan.manifest.parentFile?.name?.let(::clearPendingReview)
         startActivity(ReviewActivity.intent(this, scan.manifest))
     }
 

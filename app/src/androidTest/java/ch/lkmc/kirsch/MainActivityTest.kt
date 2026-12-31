@@ -538,6 +538,36 @@ class MainActivityTest : InstrumentationTestCase() {
         }
     }
 
+    fun testOlderScanFailureClearsOnlyItsPersistedHandoff() {
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, "failed-capture").commit()
+        onMain {
+            field("pendingReviewScanId").set(activity, "newer-capture")
+            activity.onScanFailed("failed-capture", IllegalStateException("verification failed"))
+        }
+        instrumentation.waitForIdleSync()
+        onMain {
+            assertEquals("newer-capture", field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+    }
+
+    fun testOpeningStoredScanConsumesItBehindANewerReservation() {
+        val result = readyScan()
+        val scanId = result.manifest.parentFile!!.name
+        val preferences = MainActivity.preferences(instrumentation.targetContext)
+        preferences.edit().putString(MainActivity.PREF_PENDING_REVIEW, scanId).commit()
+        val scan = LibraryScan(result.manifest, Date(), R.string.scan_state_review, result.preview, "")
+
+        onMain {
+            field("pendingReviewScanId").set(activity, "newer-capture")
+            openLibraryScan(scan)
+            assertEquals("newer-capture", field("pendingReviewScanId").get(activity))
+            assertNull(preferences.getString(MainActivity.PREF_PENDING_REVIEW, null))
+        }
+        assertEquals("The stored scan should still open manually", 1, reviewMonitor.hits)
+    }
+
     fun testAcceptedCapturePersistsOnlyTheLatestPendingHandoff() {
         val latest = File(File(directory, "capture-latest").apply { mkdirs() }, "capture.json")
         val older = File(File(directory, "capture-older").apply { mkdirs() }, "capture.json")
